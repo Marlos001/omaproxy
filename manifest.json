@@ -14,8 +14,29 @@
   },
   "barWidget": {
     "displayName": "OmaProxy",
-    "category": "Development",
+    "description": "Remaining allowance and reset times for your AI accounts, with native account, routing and CLIProxyAPI proxy management.",
+    "category": "AI",
     "allowMultiple": false,
-    "defaultSection": "right"
+    "defaultSection": "right",
+    "defaults": {
+      "showExtraLimits": false,
+      "quotaAlerts": false
+    },
+    "schema": [
+      {
+        "key": "showExtraLimits",
+        "type": "boolean",
+        "label": "Show model-specific limits",
+        "defaultValue": false,
+        "description": "Also list additional and per-model windows in Limits. The main weekly allowance is always shown."
+      },
+      {
+        "key": "quotaAlerts",
+        "type": "boolean",
+        "label": "Quota alerts",
+        "defaultValue": false,
+        "description": "Send desktop notifications for low quota, observed resets, and accounts that need to sign in again. Checks continue every five minutes while the popup is closed."
+      }
+    ]
   }
 }

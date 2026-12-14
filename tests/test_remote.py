@@ -12,6 +12,7 @@ from unittest.mock import patch
 import urllib.error
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
+import management
 import omaproxy
 import quotas
 
@@ -83,6 +84,12 @@ class RemoteTests(unittest.TestCase):
         override = patch.object(omaproxy, "CONFIG", self.config)
         override.start()
         self.addCleanup(override.stop)
+        # These remote fixtures model a v0-only server; v8 is covered separately.
+        contract = patch.object(management, "is_v8", return_value=False)
+        contract.start()
+        self.addCleanup(contract.stop)
+        omaproxy._CONTRACTS.clear()
+        self.addCleanup(omaproxy._CONTRACTS.clear)
         self.cfg = {"mode": "remote", "base_url": "https://proxy.example.test/prefix",
                     "management_key": "management-secret", "api_key": "client-secret"}
 
@@ -266,15 +273,18 @@ class RemoteTests(unittest.TestCase):
 
     def test_multistep_action_keeps_connection_snapshot(self):
         self.save()
-        calls = []
-        def request(url, *args, **kwargs):
+        calls, entries = [], []
+        def request(url, key=None, method="GET", body=None, **kwargs):
             calls.append(url)
             self.save(dict(self.cfg, base_url="https://second.example.test"))
-            return {"openai-compatibility": []}
+            if method == "PUT":
+                entries[:] = body
+            return {"openai-compatibility": list(entries)}
         with patch.object(omaproxy, "request", side_effect=request):
             code, _ = self.cli(["custom-add"], {"name": "fake", "url": "https://upstream.example.test/v1", "key": "fake", "models": "fake"})
         self.assertEqual(code, 0)
-        self.assertEqual(calls, [self.cfg["base_url"] + "/v0/management/openai-compatibility"] * 2)
+        # Read, create, then confirm, all against the connection the command started with.
+        self.assertEqual(calls, [self.cfg["base_url"] + "/v0/management/openai-compatibility"] * 3)
 
     def test_http_server_path_prefix_credentials_and_redirect_refusal(self):
         requests = []

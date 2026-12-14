@@ -9,8 +9,11 @@ It does not save config, reset cooldowns, or call a model.
 The implementation was checked against CLIProxyAPI tags
 [v7.2.154](https://github.com/router-for-me/CLIProxyAPI/tree/v7.2.154) and
 [v8.0.13](https://github.com/router-for-me/CLIProxyAPI/tree/v8.0.13).
-Both accept `round-robin`, `weighted-round-robin`, and `fill-first` through
-`/v0/management/routing/strategy`. Weighted routing is offered for a known
+Both accept `round-robin`, `weighted-round-robin`, and `fill-first`. On v8
+backends every routing read and write uses `/v8/management/config/routing`.
+`/v0/management/routing/strategy` is used only by older backends, because
+CLIProxyAPI retires `/v0/management` on 2027-01-01
+([management API contracts](management-api.md)). Weighted routing is offered for a known
 compatible backend version, or when the backend reports that it is already
 using that strategy. Unknown versions retain round-robin and fill-first.
 
@@ -20,9 +23,9 @@ using that strategy. Unknown versions retain round-robin and fill-first.
 | Retry rounds, credential cap, maximum wait | Scalar PATCH | Routing subtree PATCH |
 | Session affinity, TTL, subagent inheritance | Read only | Routing subtree PATCH |
 | Disable cooling, persist cooldown state | Read only | Routing subtree PATCH |
-| Custom provider create | Locked list GET and PUT | Locked list GET and PUT via v0 compatibility API |
-| Custom provider edit | Exact-name PATCH | Exact-name PATCH via v0 compatibility API |
-| Custom provider remove | Exact-name DELETE | Exact-name DELETE via v0 compatibility API |
+| Custom provider create | Locked list GET and PUT | Locked list GET and conditional PUT of the v8 list |
+| Custom provider edit | Exact-name PATCH | Locked list GET and conditional PUT of the v8 list |
+| Custom provider remove | Exact-name DELETE | Locked list GET and conditional PUT of the v8 list |
 
 The v7 config contains affinity fields, but its management API has no narrow
 mutation route for them. OmaProxy does not replace full config JSON or rewrite
@@ -89,8 +92,16 @@ The v0 API has no append endpoint. Creation therefore reads the current provider
 list and writes the preserved list plus the new definition while holding the
 same local lock as other config changes. This lock coordinates OmaProxy commands;
 it cannot prevent an independent management client from editing between those
-requests. Edits and deletions use target-specific endpoints and do not replace
-unrelated provider definitions.
+requests. On v0, edits and deletions use target-specific endpoints and do not
+replace unrelated provider definitions.
+
+The v8 config API, at `/v8/management/config/api-keys/openai-compatibility`,
+replaces lists whole, so v8 creation, edits and removals all write back the
+list just read with one change applied. Backends that send an ETag (v8.0.31+)
+receive `If-Match`, and a concurrent edit makes the write fail instead of being
+overwritten. Every change is confirmed by a fresh read. v8 names each
+credential list `keys` instead of `api-key-entries`; the module translates it
+in both directions.
 
 ## Explicit provider tests
 

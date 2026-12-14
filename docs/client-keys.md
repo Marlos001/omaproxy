@@ -16,19 +16,19 @@ Copy fetches the access-key list from the backend, matches the HMAC label, and s
 
 ## Backend contract and recovery
 
-The verified v7 and v8 sources retain the downstream `/v0/management/api-keys` contract:
+CLIProxyAPI retires `/v0/management` on 2027-01-01, so backends with the v8 management API use the v8 contract. Older backends keep v0. See [management API contracts](management-api.md).
 
-| Operation | Request |
-| --- | --- |
-| Read | `GET /v0/management/api-keys`, response `{"api-keys": [...]}` |
-| Create | `PATCH /v0/management/api-keys` with `{"old": generated_value, "new": generated_value}` |
-| Revoke | `DELETE /v0/management/api-keys?value=encoded_value` |
+| Operation | v8 request | Legacy v0 request |
+| --- | --- | --- |
+| Read | `GET /v8/management/config/access/api-keys`, response `[...]` plus an `ETag` on v8.0.31+ | `GET /v0/management/api-keys`, response `{"api-keys": [...]}` |
+| Create | `PUT` of the list just read plus the generated value, with `If-Match` when an ETag was offered | `PATCH /v0/management/api-keys` with `{"old": generated_value, "new": generated_value}` |
+| Revoke | `PUT` of the list just read without that exact value, with `If-Match` when an ETag was offered | `DELETE /v0/management/api-keys?value=encoded_value` |
 
-For `PATCH`, matching `old` replaces that exact entry; an absent `old` appends `new`. Setting both to the same generated key makes a repeated append idempotent. The helper never submits a full replacement array or deletes by index.
+On v0, for `PATCH`, matching `old` replaces that exact entry and an absent `old` appends `new`. Setting both to the same generated key makes a repeated append idempotent. The v8 config API replaces lists whole and has no per-item operation. On v8, the helper writes back exactly the list it just read with one value added or removed. A concurrent writer makes that write fail with 412 on backends that send ETags. Neither contract deletes by index.
 
 Before creation, the helper writes a pending HMAC record. It marks the record active only after backend readback finds the key. A failed response or readback retains that record. Repeating creation with the same name reads the existing key and does not generate another credential. If the named key remains absent, creation fails until the user refreshes or revokes the inactive record. Revocation of an inactive record removes only its local name.
 
-The backend's delete-by-value operation compares trimmed values. Revocation refuses a primary-key match or any distinct key with the same trimmed value. Callers must supply the real `settings.api_key` as `primary_key` to revoke; omission fails before contacting the backend. Readback must confirm absence before removing the name. A failed revocation retains the record for retry. Other backend keys remain untouched.
+The v0 delete-by-value operation compares trimmed values. For both contracts, revocation refuses a primary-key match or any distinct key with the same trimmed value. Callers must supply the real `settings.api_key` as `primary_key` to revoke; omission fails before contacting the backend. Readback must confirm absence before removing the name. A failed revocation retains the record for retry. Other backend keys remain untouched.
 
 The caller must hold its management mutation lock across creation and revocation, including registry writes and readback. This protects local named operations; it does not lock changes made independently in another management client. The helper does not read private settings itself.
 
@@ -41,12 +41,12 @@ Upstream provider API-key counters, OAuth account counters, model names and rout
 ## Helper API
 
 ```python
-list_keys(api, path, salt, primary_key=None)
-create_key(api, path, salt, name, primary_key=None)
-revoke_key(api, path, salt, name, primary_key=None)
-copy_key(api, path, salt, name, primary_key=None, runner=subprocess.run)
+list_keys(api, path, salt, primary_key=None, v8=None)
+create_key(api, path, salt, name, primary_key=None, v8=None)
+revoke_key(api, path, salt, name, primary_key=None, v8=None)
+copy_key(api, path, salt, name, primary_key=None, runner=subprocess.run, v8=None)
 ```
 
-`path` is the complete registry filename. `api` accepts absolute management routes with `method="GET"`, `body=None` and optional `timeout=4`; it raises on request failures. Creation returns `client_keys` and the sanitized selected `client_key`. Revocation returns `client_keys`, `revoked` and `name`. Copy returns `copied`, `name` and `key_label`. No result contains the raw key.
+`path` is the complete registry filename. `api` accepts absolute management routes with `method="GET"`, `body=None`, optional `timeout=4`, and, for v8, `response_headers` and `headers` (only `If-Match` is forwarded); it raises on request failures. `v8=None` detects the contract on first use; tests pass `True` or `False` explicitly. Creation returns `client_keys` and the sanitized selected `client_key`. Revocation returns `client_keys`, `revoked` and `name`. Copy returns `copied`, `name` and `key_label`. No result contains the raw key.
 
 Run `python -m unittest discover -s tests -p test_client_keys.py -v`. Set `OMAPROXY_TEST_BINARY` to a vetted backend executable to enable the isolated integration test. It starts a temporary loopback backend, creates and revokes one key, and verifies primary-key, upstream-key and YAML-comment preservation. It neither reads nor modifies live settings or the live service.

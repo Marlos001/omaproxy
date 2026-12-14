@@ -36,7 +36,9 @@ journalctl --user -u omaproxy.service
 
 In **Settings → Connection → Remote**, enter a server base URL such as
 `https://proxy.example.com` or `https://proxy.example.com/prefix`. Do not include
-`/v1`, `/v0/management`, or `/management.html`: OmaProxy appends those paths.
+`/v1`, `/v0/management`, `/v8/management`, or `/management.html`: OmaProxy
+appends those paths. It uses the server's v8 management API when available and
+the legacy v0 API otherwise ([management API contracts](management-api.md)).
 URLs containing credentials, query parameters, or fragments are rejected.
 
 Supply the server's **management key**. The optional **client API key** enables

@@ -4,6 +4,8 @@ import QtQuick.Controls as Controls
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+// Qt 6.12's QtQuick ships its own Color helper, which shadows a bare `Color`; qualify the theme singleton.
+import qs.Commons as Commons
 import qs.Ui
 import "LimitModel.js" as Limits
 
@@ -13,7 +15,20 @@ Panel {
     ipcTarget: "soojy.omaproxy"
     manageIpc: false
     readonly property string helper: decodeURIComponent(Qt.resolvedUrl("scripts/omaproxy.py").toString().replace(/^file:\/\//, ""))
-    readonly property color foreground: bar ? bar.foreground : Color.foreground
+    readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
+    // Design tokens. Style.duration, Style.selectedFillFor and Color.warning arrived
+    // in Omarchy 4.5; older shells get plain equivalents instead of QML errors.
+    readonly property color urgentColor: bar && bar.urgent !== undefined ? bar.urgent : Commons.Color.urgent
+    readonly property color warningColor: Commons.Color.warning !== undefined ? Commons.Color.warning : Commons.Color.accent
+    readonly property color selectedFill: typeof Style.selectedFillFor === "function" ? Style.selectedFillFor(foreground, Commons.Color.accent) : tint(foreground, 0.12)
+    function ms(value) { return typeof Style.duration === "function" ? Style.duration(value) : value }
+    function tint(color, alpha) { return Qt.rgba(color.r, color.g, color.b, alpha) }
+    // Matches scripts/quota_alerts.py LOW_REMAINING_PERCENT, so the meter turns
+    // urgent exactly when an alert would fire.
+    function levelColor(percent) {
+        if (percent === null || percent === undefined) return foreground
+        return percent <= 10 ? urgentColor : percent <= 25 ? warningColor : Commons.Color.accent
+    }
     property var snapshot: ({configured: false, running: false, accounts: [], models: [], providers: []})
     property var quotaData: ({accounts: []})
     property var auth: ({})
@@ -258,6 +273,7 @@ Panel {
     }
     onPageChanged: {
         scroll.contentY = 0
+        pageIn.restart()
         removingProvider = ""
         revokingClient = ""
         refreshActivePage()
@@ -375,7 +391,10 @@ Panel {
             else if (root.page === 1) root.perform(["custom-list"])
         }
     }
-    Timer { interval: root.opened ? 5000 : 20000; running: true; repeat: true; onTriggered: root.refresh() }
+    // Each status run starts Python and makes two API calls (over the network
+    // for remote connections). While closed, the poll only keeps the bar icon
+    // and quota-alert gating current; opening the popup refreshes immediately.
+    Timer { interval: root.opened ? 5000 : 60000; running: true; repeat: true; onTriggered: root.refresh() }
     Timer { interval: root.opened ? 60000 : 300000; running: (root.opened || root.quotaAlerts) && root.snapshot.running; repeat: true; onTriggered: root.refreshQuotas(false) }
     Timer { interval: 2000; running: root.signingIn && !root.remoteConnection; repeat: true; onTriggered: if (!authPoll.running && !root.busy) authPoll.running = true }
     Timer { interval: 10000; running: root.opened; repeat: true; onTriggered: root.now = Date.now() / 1000 }
@@ -387,7 +406,7 @@ Panel {
         text: "󰚩"
         active: root.snapshot.running
         // A running proxy is healthy; WidgetButton defaults activeColor to urgent.
-        activeColor: Color.accent
+        activeColor: Commons.Color.accent
         tooltipText: "OmaProxy · " + (root.snapshot.running ? "Account limits" : root.remoteConnection ? "Remote server unavailable" : "Proxy stopped")
         onPressed: root.toggle()
     }
@@ -451,18 +470,41 @@ Panel {
                         }
                     }
                 }
-                Row {
+                // Segmented tabs: one quiet track with a selection that slides
+                // between pages, so the switch reads as movement, not a jump.
+                Item {
+                    id: tabs
                     width: parent.width
-                    spacing: Style.space(5)
-                    Repeater {
-                        model: ["Limits", "Accounts", "Settings"]
-                        ActionButton {
-                            required property string modelData
-                            required property int index
-                            width: (heading.width - Style.space(10)) / 3
-                            text: modelData
-                            active: root.page === index
-                            onClicked: root.page = index
+                    height: tabRow.implicitHeight
+                    readonly property real segment: width / 3
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: Style.cornerRadius
+                        color: root.tint(root.foreground, 0.03)
+                        border.color: root.tint(root.foreground, 0.08)
+                    }
+                    Rectangle {
+                        width: tabs.segment; height: tabs.height
+                        x: (LayoutMirroring.enabled ? 2 - root.page : root.page) * tabs.segment
+                        radius: Style.cornerRadius
+                        color: root.selectedFill
+                        border.color: root.tint(root.foreground, 0.14)
+                        Behavior on x { NumberAnimation { duration: root.ms(200); easing.type: Easing.OutCubic } }
+                    }
+                    Row {
+                        id: tabRow
+                        width: parent.width
+                        Repeater {
+                            model: ["Limits", "Accounts", "Settings"]
+                            ActionButton {
+                                required property string modelData
+                                required property int index
+                                width: tabs.segment
+                                text: modelData
+                                bordered: false
+                                opacity: root.page === index ? 1 : 0.55
+                                onClicked: root.page = index
+                            }
                         }
                     }
                 }
@@ -481,6 +523,13 @@ Panel {
                     id: body
                     width: scroll.width
                     spacing: Style.space(16)
+                    // A new page settles in with a short fade and rise.
+                    transform: Translate { id: bodyShift }
+                    ParallelAnimation {
+                        id: pageIn
+                        NumberAnimation { target: body; property: "opacity"; from: 0; to: 1; duration: root.ms(180); easing.type: Easing.OutCubic }
+                        NumberAnimation { target: bodyShift; property: "y"; from: Style.space(6); to: 0; duration: root.ms(180); easing.type: Easing.OutCubic }
+                    }
 
                     Column {
                         visible: !root.snapshot.configured && root.page !== 2 && !root.remoteConnection
@@ -538,9 +587,12 @@ Panel {
                                 required property var modelData
                                 width: body.width
                                 implicitHeight: cardBody.implicitHeight + Style.space(28)
-                                color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.035)
-                                border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.12)
+                                color: root.tint(root.foreground, cardHover.hovered ? 0.05 : 0.03)
+                                border.color: root.tint(root.foreground, cardHover.hovered ? 0.16 : 0.08)
                                 radius: Style.cornerRadius
+                                HoverHandler { id: cardHover }
+                                Behavior on color { ColorAnimation { duration: root.ms(140); easing.type: Easing.OutCubic } }
+                                Behavior on border.color { ColorAnimation { duration: root.ms(140); easing.type: Easing.OutCubic } }
                                 Column {
                                     id: cardBody
                                     x: Style.space(14); y: Style.space(14)
@@ -574,32 +626,43 @@ Panel {
                                     Repeater {
                                         model: Limits.visibleWindows(card.modelData.windows, root.showExtraLimits)
                                         Column {
+                                            id: limitWindow
                                             required property var modelData
+                                            readonly property color level: root.levelColor(modelData.remaining_percent)
+                                            readonly property bool muted: card.modelData.stale || root.accountDisabled(card.modelData)
                                             width: cardBody.width
-                                            spacing: Style.space(6)
+                                            spacing: Style.space(7)
                                             Row {
                                                 width: parent.width
                                                 Label {
                                                     width: parent.width - amount.width
+                                                    anchors.baseline: amount.baseline
                                                     text: modelData.label
                                                     font.pixelSize: Style.font.bodySmall
+                                                    opacity: 0.8
                                                     wrapMode: Text.WordWrap
                                                 }
                                                 Label {
                                                     id: amount
                                                     text: modelData.remaining_percent === null ? "Unknown" : Math.round(modelData.remaining_percent) + "% left"
-                                                    color: Color.accent; font.bold: true
+                                                    color: limitWindow.level; font.bold: true
+                                                    opacity: modelData.remaining_percent === null ? 0.5 : 1
+                                                    Behavior on color { ColorAnimation { duration: root.ms(180) } }
                                                 }
                                             }
+                                            // A thin meter that eases to each new reading and warms
+                                            // toward urgent as the allowance runs low.
                                             Rectangle {
-                                                width: parent.width; height: Style.space(6); radius: height / 2
-                                                color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.1)
+                                                width: parent.width; height: Style.space(4); radius: height / 2
+                                                color: root.tint(root.foreground, 0.08)
                                                 Rectangle {
                                                     height: parent.height; radius: height / 2
-                                                    width: modelData.remaining_percent === null ? 0 : parent.width * Math.max(0, Math.min(100, modelData.remaining_percent)) / 100
-                                                    color: Color.accent
-                                                    opacity: card.modelData.stale || root.accountDisabled(card.modelData) ? 0.4 : 0.85
-                                                    Behavior on width { NumberAnimation { duration: 180 } }
+                                                    width: modelData.remaining_percent === null ? 0 : Math.max(height, parent.width * Math.max(0, Math.min(100, modelData.remaining_percent)) / 100)
+                                                    visible: modelData.remaining_percent !== null && modelData.remaining_percent > 0
+                                                    color: limitWindow.level
+                                                    opacity: limitWindow.muted ? 0.35 : 0.9
+                                                    Behavior on width { NumberAnimation { duration: root.ms(240); easing.type: Easing.OutCubic } }
+                                                    Behavior on color { ColorAnimation { duration: root.ms(180) } }
                                                 }
                                             }
                                             Label { width: parent.width; text: root.resetLabel(modelData.reset_at); wrapMode: Text.WordWrap; opacity: 0.5; font.pixelSize: Style.font.caption }
@@ -622,7 +685,7 @@ Panel {
                         spacing: Style.space(14)
                         Row {
                             width: parent.width
-                            Label { text: "Connected accounts"; font.bold: true; width: parent.width - addAccount.width }
+                            SectionTitle { text: "Connected accounts"; width: parent.width - addAccount.width; anchors.verticalCenter: addAccount.verticalCenter }
                             ActionButton { id: addAccount; text: root.remoteConnection ? "Manage accounts" : root.addingAccount ? "Done" : "+ Add account"; enabled: !root.busy; onClicked: { if (root.remoteConnection) root.perform(["dashboard"]); else root.addingAccount = !root.addingAccount } }
                         }
                         Hint { visible: root.remoteConnection || !(root.snapshot.accounts || []).length; text: root.remoteConnection ? "Add accounts in the server's management panel. Changes here affect that server's clients." : "Add a subscription account. Browser sign-in returns to this plugin automatically." }
@@ -694,7 +757,7 @@ Panel {
                             }
                         }
                         PanelSeparator { foreground: root.foreground }
-                        Label { text: "API-key providers"; font.bold: true }
+                        SectionTitle { text: "API-key providers" }
                         ActionButton { text: "Refresh providers"; enabled: root.snapshot.running && !root.busy; onClicked: root.perform(["custom-list"]) }
                         Repeater {
                             model: root.customProviders
@@ -750,7 +813,7 @@ Panel {
                         visible: root.page === 2
                         width: parent.width
                         spacing: Style.space(14)
-                        Label { text: "Connection"; font.bold: true }
+                        SectionTitle { text: "Connection" }
                         Hint { text: root.remoteConnection ? "Remote server · " + (root.snapshot.base_url || "") : "Local proxy" }
                         Row {
                             spacing: Style.space(6)
@@ -789,7 +852,7 @@ Panel {
                         }
                         ActionButton { visible: !root.snapshot.configured && !root.editRemote && !root.remoteConnection; text: "Set up local proxy"; enabled: !root.busy; onClicked: root.perform(["setup"]) }
                         PanelSeparator { foreground: root.foreground }
-                        Label { text: "Display"; font.bold: true }
+                        SectionTitle { text: "Display" }
                         ActionButton {
                             text: "Extra limits: " + (root.showExtraLimits ? "On" : "Off")
                             active: root.showExtraLimits
@@ -803,7 +866,7 @@ Panel {
                         }
                         Hint { text: "Optional alerts check limits every five minutes while closed. Stale or unknown limits never trigger low-allowance alerts." }
                         PanelSeparator { foreground: root.foreground }
-                        Label { visible: root.snapshot.configured && !root.remoteConnection; text: "Proxy settings"; font.bold: true }
+                        SectionTitle { visible: root.snapshot.configured && !root.remoteConnection; text: "Proxy settings" }
                         ActionButton {
                             visible: root.snapshot.configured && !root.remoteConnection
                             text: "Launch at login: " + (root.snapshot.autostart ? "On" : "Off")
@@ -827,7 +890,7 @@ Panel {
                             Label { width: parent.width; text: Limits.maskEmails(root.logText, true) || "Loading logs…"; wrapMode: Text.WrapAnywhere; font.pixelSize: Style.font.caption; opacity: 0.7 }
                         }
                         PanelSeparator { foreground: root.foreground }
-                        Label { text: "Account routing"; font.bold: true }
+                        SectionTitle { text: "Account routing" }
                         Hint { text: "Balance requests across accounts, or use one account until its allowance is exhausted." }
                         Row {
                             spacing: Style.space(6)
@@ -911,7 +974,7 @@ Panel {
                             Repeater { model: root.diagnostics.limitations || []; Hint { required property string modelData; text: modelData } }
                         }
                         PanelSeparator { foreground: root.foreground }
-                        Label { text: "Connect your coding tools"; font.bold: true }
+                        SectionTitle { text: "Connect your coding tools" }
                         Label { width: parent.width; text: root.snapshot.endpoint || ""; wrapMode: Text.WrapAnywhere; opacity: 0.6; font.pixelSize: Style.font.bodySmall }
                         Row {
                             spacing: Style.space(6)
@@ -970,7 +1033,7 @@ Panel {
                             visible: !root.remoteConnection
                             width: parent.width
                             spacing: Style.space(8)
-                        Label { text: "Backend updates"; font.bold: true }
+                        SectionTitle { text: "Backend updates" }
                         Hint { text: "Installed: " + (root.updates.installed_version || root.snapshot.version || "unknown") + " · Reviewed: " + (root.updates.reviewed_version || "check for updates") }
                         Hint { visible: !!root.updates.latest_version; text: "Latest upstream: " + (root.updates.latest_version || "") }
                         Hint { text: "Updating briefly restarts a running proxy. Your configuration and previous backend are kept for rollback." }
@@ -999,10 +1062,12 @@ Panel {
                 id: feedback
                 width: parent.width; anchors.bottom: parent.bottom
                 text: root.notice || root.snapshot.error || (quotaPoll.running ? "Refreshing account limits…" : root.remoteConnection ? "REMOTE SERVER · " + (root.snapshot.running ? "CONNECTED" : "UNAVAILABLE") : "LOCAL PROXY · PRIVATE CREDENTIALS")
-                color: root.noticeError || root.snapshot.error ? Color.accent : root.foreground
+                color: root.noticeError || root.snapshot.error ? Commons.Color.accent : root.foreground
                 opacity: root.notice || root.snapshot.error ? 1 : 0.4
                 wrapMode: Text.WordWrap; maximumLineCount: 3; elide: Text.ElideRight
                 font.pixelSize: Style.font.caption
+                font.letterSpacing: 0.5
+                Behavior on opacity { NumberAnimation { duration: root.ms(180); easing.type: Easing.OutCubic } }
             }
         }
     }
@@ -1046,7 +1111,7 @@ Panel {
             anchors.fill: parent
             color: "transparent"
             border.width: email.activeFocus ? 1 : 0
-            border.color: Color.accent
+            border.color: Commons.Color.accent
         }
         MouseArea {
             anchors.fill: parent
@@ -1060,7 +1125,7 @@ Panel {
         property string provider: ""
         readonly property bool builtin: provider === "codex" || provider === "claude"
         readonly property var icons: ({"gemini-cli": "gemini", "gemini": "gemini", "qwen": "qwen", "kimi": "kimi", "github-copilot": "githubcopilot", "antigravity": "antigravity", "xai": "grok", "zai": "zai"})
-        readonly property bool light: Color.popups.background.r * 0.2126 + Color.popups.background.g * 0.7152 + Color.popups.background.b * 0.0722 > 0.6
+        readonly property bool light: Commons.Color.popups.background.r * 0.2126 + Commons.Color.popups.background.g * 0.7152 + Commons.Color.popups.background.b * 0.0722 > 0.6
         width: Style.space(26)
         height: width
         Image {
@@ -1088,6 +1153,14 @@ Panel {
             font.pixelSize: Style.font.title
         }
     }
+    // Section titles sit back as small caps so the controls carry the page.
+    component SectionTitle: Label {
+        font.pixelSize: Style.font.caption
+        font.bold: true
+        font.letterSpacing: 1
+        font.capitalization: Font.AllUppercase
+        opacity: 0.6
+    }
     component Hint: Label {
         width: parent.width
         wrapMode: Text.WordWrap
@@ -1106,5 +1179,6 @@ Panel {
         fontSize: Style.font.bodySmall
         bordered: true; focusable: true
         opacity: enabled ? 1 : 0.35
+        Behavior on opacity { NumberAnimation { duration: root.ms(140); easing.type: Easing.OutCubic } }
     }
 }

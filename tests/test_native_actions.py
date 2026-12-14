@@ -1,4 +1,5 @@
 import json
+import urllib.error
 import io
 import subprocess
 import threading
@@ -30,10 +31,12 @@ class NativeActionTests(unittest.TestCase):
         return value
 
     def test_native_start_returns_no_oauth_state_or_url_to_qml(self):
-        with patch.object(omaproxy, "api", return_value={"url": "https://auth.example.test/authorize", "state": "private-state"}) as api, \
+        missing = urllib.error.HTTPError(omaproxy.management.PROBE, 404, "missing", {}, io.BytesIO())
+        response = {"url": "https://auth.example.test/authorize", "state": "private-state"}
+        with patch.object(omaproxy, "api", side_effect=[missing, response]) as api, \
              patch.object(omaproxy, "run") as run:
             result = omaproxy.auth_action("auth-start", "codex")
-        self.assertEqual(api.call_args.args[0], "codex-auth-url?is_webui=true")
+        self.assertEqual(api.call_args.args[0], "/v0/management/codex-auth-url?is_webui=true")
         self.assertEqual(run.call_args.args[0][0], "xdg-open")
         self.assertNotIn("private-state", json.dumps(result))
         self.assertEqual(result["auth"]["status"], "wait")

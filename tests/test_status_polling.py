@@ -28,6 +28,9 @@ class StatusPollingTests(unittest.TestCase):
                 pass
             def do_GET(self):
                 test.paths.append(self.path)
+                if self.path == bridge.management.PROBE:
+                    self.send_error(404)
+                    return
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 if self.path.endswith("auth-files") and test.header is not None:
