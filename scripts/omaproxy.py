@@ -17,10 +17,13 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+import management
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "omaproxy"
@@ -43,16 +46,35 @@ EXPANDED_ARCHIVE_MAX_BYTES = 82 * 1024 * 1024
 DOWNLOAD_CHUNK_BYTES = 64 * 1024
 REQUEST_MAX_BYTES = 2 * 1024 * 1024
 RELEASE_MEMBERS = {"cli-proxy-api", "LICENSE", "README.md", "README_CN.md", "config.example.yaml"}
+# Login flags differ between backend releases. Each provider lists the flags it
+# is known by, newest first; the first one the installed backend advertises in
+# --help is recorded. CLIProxyAPI v8.1.0 names Copilot's flag -copilot-login.
 PROVIDERS = [
-    ("claude", "Claude", "claude-login"),
-    ("codex", "Codex", "codex-login"),
-    ("gemini-cli", "Gemini", "login"),
-    ("antigravity", "Antigravity", "antigravity-login"),
-    ("kimi", "Kimi", "kimi-login"),
-    ("qwen", "Qwen", "qwen-login"),
-    ("github-copilot", "GitHub Copilot", "github-copilot-login"),
-    ("xai", "xAI", "xai-login"),
+    ("claude", "Claude", ("claude-login",)),
+    ("codex", "Codex", ("codex-login",)),
+    ("gemini-cli", "Gemini", ("login",)),
+    ("antigravity", "Antigravity", ("antigravity-login",)),
+    ("kimi", "Kimi", ("kimi-login",)),
+    ("qwen", "Qwen", ("qwen-login",)),
+    ("github-copilot", "GitHub Copilot", ("copilot-login", "github-copilot-login")),
+    ("xai", "xAI", ("xai-login",)),
 ]
+# Relative management routes keep their historical v0 names at call sites.
+# api() maps them to these v8 routes when the backend serves the v8 contract.
+V8_ROUTES = {"auth-files": "credentials", "auth-files/status": "credentials/status",
+             "api-call": "requests/api-call", "get-auth-status": "oauth/status",
+             "oauth-session": "oauth/session", "oauth-callback": "oauth/callback"}
+_CONTRACTS = {}
+_CONTRACT_LOCK = threading.Lock()
+
+
+def provider_capabilities(supported):
+    """Record, per provider, the first login flag the backend advertises."""
+    rows = []
+    for ident, name, flags in PROVIDERS:
+        flag = next((candidate for candidate in flags if candidate in supported), flags[0])
+        rows.append({"id": ident, "name": name, "flag": flag, "available": flag in supported})
+    return rows
 
 
 def run(args, check=True, **kwargs):
@@ -118,8 +140,8 @@ def validate_base_url(value):
         raise ValueError("Enter a base URL without credentials, query parameters, or fragments.")
     if parsed.scheme != "https" and not (parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1", "::1")):
         raise ValueError("Use HTTPS, or loopback HTTP for an SSH tunnel.")
-    if parsed.path.endswith(("/v1", "/v0/management", "/management.html")):
-        raise ValueError("Enter the server base URL, without /v1, /v0/management, or /management.html.")
+    if parsed.path.endswith(("/v1", "/v0/management", "/v8/management", "/management.html")):
+        raise ValueError("Enter the server base URL, without /v1, /v0/management, /v8/management, or /management.html.")
     return url
 
 
@@ -144,7 +166,7 @@ def connection_save(payload):
     if not cfg["management_key"]:
         raise ValueError("Enter the server's management key.")
     # Validate without changing the active connection or any server configuration.
-    account_rows(request(base_url(cfg) + "/v0/management/auth-files", cfg["management_key"]))
+    account_rows(request(base_url(cfg) + management_route("auth-files", cfg), cfg["management_key"]))
     if cfg["api_key"]:
         model_rows(request(base_url(cfg) + "/v1/models", cfg["api_key"]))
     private_write(CONFIG / "connection.json", json.dumps({"mode": "remote", "remote": cfg}) + "\n")
@@ -192,8 +214,11 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def request(url, key=None, method="GET", body=None, timeout=4, response_headers=None):
+def request(url, key=None, method="GET", body=None, timeout=4, response_headers=None, headers=None):
+    extra = headers or {}
     headers = {"Accept": "application/json", "User-Agent": "OmaProxy/0.1"}
+    # Only conditional-write headers are accepted from callers.
+    headers.update({name: value for name, value in extra.items() if name == "If-Match" and value})
     if key:
         headers["Authorization"] = "Bearer " + key
     data = None if body is None else json.dumps(body).encode()
@@ -215,24 +240,45 @@ def request(url, key=None, method="GET", body=None, timeout=4, response_headers=
         raise
 
 
-def api(route, method="GET", body=None, timeout=4, cfg=None, response_headers=None):
+def management_v8(cfg=None):
+    """Return whether this connection's backend serves the v8 management API.
+
+    CLIProxyAPI retires /v0/management on 2027-01-01. The answer is detected
+    once per command and connection, with one read of a safe scalar.
+    """
+    cfg = cfg if cfg is not None else settings()
+    key = (connection_id(cfg), base_url(cfg))
+    with _CONTRACT_LOCK:
+        if key not in _CONTRACTS:
+            _CONTRACTS[key] = management.is_v8(lambda route: request(base_url(cfg) + route, cfg["management_key"]))
+        return _CONTRACTS[key]
+
+
+def management_route(route, cfg):
+    """Resolve a historical relative route to the backend's contract."""
+    name, separator, query = route.partition("?")
+    if not management_v8(cfg):
+        return management.V0 + route
+    if name not in V8_ROUTES:
+        raise ValueError("This action has no v8 management route.")
+    return management.V8 + V8_ROUTES[name] + separator + query
+
+
+def api(route, method="GET", body=None, timeout=4, cfg=None, response_headers=None, headers=None):
     cfg = cfg if cfg is not None else settings()
     if not cfg:
         raise ValueError("Set up the proxy first.")
     if method != "GET" and not remote(cfg) and (DATA / "backend-pending").exists():
         raise ValueError("An interrupted backend update needs recovery. Run backend-update or backend-rollback before changing settings or keys.")
-    if route.startswith("/"):
-        if not route.startswith(("/v0/management/", "/v8/management/")) or "#" in route:
-            raise ValueError("Use a supported management API path.")
-        path = route
-    else:
-        path = "/v0/management/" + route
+    if route.startswith("/") and (not route.startswith((management.V0, management.V8)) or "#" in route):
+        raise ValueError("Use a supported management API path.")
     blocked = state_dir(cfg) / "auth-error.json"
     if remote(cfg) and blocked.exists():
         raise ValueError("Remote management access was rejected. Check the key and remote access, then test and save in Settings.")
     try:
+        path = route if route.startswith("/") else management_route(route, cfg)
         return request(base_url(cfg) + path, cfg["management_key"], method, body, timeout=timeout,
-                       response_headers=response_headers)
+                       response_headers=response_headers, headers=headers)
     except urllib.error.HTTPError as exc:
         if remote(cfg) and exc.code in (401, 403):
             private_write(blocked, "{}")
@@ -541,8 +587,7 @@ def setup(binary=None, port=8317):
     help_result = run([binary, "--help"], check=False)
     help_text = help_result.stdout + help_result.stderr
     supported = set(re.findall(r"^\s+--?([a-z][a-z-]+)(?:\s|$)", help_text, re.M))
-    providers = [{"id": ident, "name": name, "flag": flag, "available": flag in supported}
-                 for ident, name, flag in PROVIDERS]
+    providers = provider_capabilities(supported)
     if not cfg:
         cfg = {"port": port, "api_key": "oma-" + secrets.token_urlsafe(32),
                "management_key": secrets.token_urlsafe(40)}
@@ -659,6 +704,11 @@ def quota_snapshot(force=False, notify=False):
 
 AUTH_ROUTES = {"claude": "anthropic", "codex": "codex", "antigravity": "antigravity",
                "kimi": "kimi", "xai": "xai", "gemini-cli": "gemini", "qwen": "qwen", "github-copilot": "github-copilot"}
+# Provider ids accepted by v8 GET /oauth/auth-url. Copilot requires v8.1.0+;
+# Gemini and Qwen have no v8 browser sign-in. Callbacks keep the AUTH_ROUTES
+# names, which both contracts accept.
+V8_OAUTH_PROVIDERS = {"claude": "claude", "codex": "codex", "antigravity": "antigravity",
+                      "kimi": "kimi", "xai": "xai", "github-copilot": "copilot"}
 
 
 def auth_action(action, provider=None, payload=None):
@@ -678,7 +728,13 @@ def _auth_action(action, provider=None, payload=None):
         if session.get("state") and session.get("status") == "wait":
             raise ValueError("Finish or cancel the current sign-in first.")
         route = AUTH_ROUTES[provider]
-        response = api(route + "-auth-url?is_webui=true", timeout=30)
+        if management.is_v8(api):
+            if provider not in V8_OAUTH_PROVIDERS:
+                raise ValueError("This backend does not offer browser sign-in for this provider.")
+            query = urllib.parse.urlencode({"provider": V8_OAUTH_PROVIDERS[provider], "is_webui": "true"})
+            response = api(management.V8 + "oauth/auth-url?" + query, timeout=30)
+        else:
+            response = api(route + "-auth-url?is_webui=true", timeout=30)
         url = response.get("url", "")
         if urllib.parse.urlsplit(url).scheme != "https":
             raise ValueError("The backend did not return a secure sign-in URL.")
@@ -738,27 +794,18 @@ def custom_provider(payload):
 
 
 def _custom_provider(payload):
-    name = str(payload.get("name", "")).strip()
-    url = str(payload.get("url", "")).strip().rstrip("/")
+    """Legacy CLI entry point; the panel uses custom-save. Same validation and
+    contract handling as the providers module, restricted to creation."""
+    import providers
     key = str(payload.get("key", "")).strip()
-    models = [x.strip() for x in str(payload.get("models", "")).split(",") if x.strip()]
-    parsed = urllib.parse.urlsplit(url)
-    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,60}", name):
-        raise ValueError("Use a provider name with letters, numbers, underscores, or hyphens.")
-    if parsed.scheme != "https" and not (parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost", "::1")):
-        raise ValueError("Use an HTTPS endpoint, or an HTTP endpoint on localhost.")
-    if not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
-        raise ValueError("Enter a base URL without credentials, query parameters, or fragments.")
+    models = str(payload.get("models", "")).strip()
     if not key or not models:
         raise ValueError("Enter an API key and at least one model ID.")
-    response = api("openai-compatibility")
-    entries = response.get("openai-compatibility", [])
-    if any(item.get("name") == name for item in entries):
-        raise ValueError("That provider already exists. Choose a different name.")
-    entries.append({"name": name, "base-url": url, "api-key-entries": [{"api-key": key}],
-                    "models": [{"name": model, "alias": model} for model in models]})
-    api("openai-compatibility", "PUT", entries)
-    return {"message": "API provider added. Its models are now available."}
+    result = providers.upsert_provider(api, {"name": str(payload.get("name", "")).strip(),
+                                             "url": str(payload.get("url", "")).strip().rstrip("/"),
+                                             "key": key, "models": models},
+                                       create_only=True)
+    return {"message": result["message"]}
 
 
 def _main():

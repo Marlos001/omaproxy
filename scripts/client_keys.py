@@ -1,6 +1,12 @@
 """Named downstream access keys. The caller owns the management mutation lock.
 
 No raw key crosses this module's return boundary or enters the local registry.
+
+Backends with the v8 management contract store client keys at
+``access.api-keys`` and only accept whole-list writes. A v8 mutation therefore
+writes the list read immediately before it, guarded by ``If-Match`` when the
+backend sends an ETag (v8.0.31+), and success is always decided by a fresh
+read-back. v0 backends keep their exact per-value PATCH and DELETE operations.
 """
 import hashlib
 import hmac
@@ -11,9 +17,13 @@ import re
 import secrets
 import subprocess
 import tempfile
+import urllib.error
 from urllib.parse import urlencode
 
+import management
+
 ROUTE = "/v0/management/api-keys"
+V8_ROUTE = "/v8/management/config/access/api-keys"
 MAX_KEYS = 200
 MAX_REGISTRY_BYTES = 65536
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,59}\Z")
@@ -93,18 +103,66 @@ def _write(path, records):
                 pass
 
 
-def _fetch(api):
-    try:
-        payload = api(ROUTE)
-        keys = payload["api-keys"]
-        # Do not silently omit records: mutations require a complete, valid list.
-        if "error" in payload or not isinstance(keys, list) or len(keys) > MAX_KEYS:
-            raise ValueError()
-        if any(not isinstance(key, str) or not key.strip() or len(key) > 16384 for key in keys):
-            raise ValueError()
-        return keys
-    except Exception:
-        raise ValueError("Client access-key list is unavailable or incomplete; no success was confirmed.") from None
+class _Keys:
+    """Read and change client keys through the backend's management contract."""
+
+    def __init__(self, api, v8=None):
+        self.api = api
+        self._v8 = v8
+        self.keys, self.tag = [], ""
+
+    @property
+    def v8(self):
+        # Detect lazily, so validation failures never reach the backend.
+        if self._v8 is None:
+            self._v8 = management.is_v8(self.api)
+        return self._v8
+
+    def fetch(self):
+        try:
+            if self.v8:
+                headers = {}
+                try:
+                    keys = self.api(V8_ROUTE, response_headers=headers)
+                except urllib.error.HTTPError as error:
+                    # A v8 config without access.api-keys has no client keys yet.
+                    if error.code != 404:
+                        raise
+                    error.close()
+                    keys = []
+                self.tag = management.etag(headers)
+            else:
+                payload = self.api(ROUTE)
+                if "error" in payload:
+                    raise ValueError()
+                keys = payload["api-keys"]
+            # Do not silently omit records: mutations require a complete, valid list.
+            if not isinstance(keys, list) or len(keys) > MAX_KEYS:
+                raise ValueError()
+            if any(not isinstance(key, str) or not key.strip() or len(key) > 16384 for key in keys):
+                raise ValueError()
+            self.keys = keys
+            return keys
+        except Exception:
+            raise ValueError("Client access-key list is unavailable or incomplete; no success was confirmed.") from None
+
+    def _replace(self, keys):
+        # The v8 config API has no per-item operation: lists are replaced whole.
+        headers = {"If-Match": self.tag} if self.tag else None
+        self.api(V8_ROUTE, "PUT", keys, headers=headers)
+
+    def append(self, key):
+        if self.v8:
+            self._replace(self.keys + [key])
+        else:
+            # old==new updates an existing exact value or appends if absent.
+            self.api(ROUTE, "PATCH", {"old": key, "new": key})
+
+    def remove(self, key):
+        if self.v8:
+            self._replace([other for other in self.keys if other != key])
+        else:
+            self.api(ROUTE + "?" + urlencode({"value": key}), "DELETE")
 
 
 def _matches(record, keys, salt):
@@ -116,11 +174,11 @@ def _rows(records, keys, salt):
              "active": bool(_matches(record, keys, salt))} for record in records]
 
 
-def list_keys(api, path, salt, primary_key=None):
+def list_keys(api, path, salt, primary_key=None, v8=None):
     """Show only explicitly named keys. Unmanaged backend keys remain anonymous."""
     _salt(salt)
     records = _read(path)
-    return {"client_keys": _rows(records, _fetch(api), salt)}
+    return {"client_keys": _rows(records, _Keys(api, v8).fetch(), salt)}
 
 
 def _find(records, name):
@@ -136,11 +194,12 @@ def _selected(records, keys, salt, name):
     return {"client_keys": rows, "client_key": next(row for row in rows if row["name"] == name)}
 
 
-def create_key(api, path, salt, name, primary_key=None):
+def create_key(api, path, salt, name, primary_key=None, v8=None):
     """Idempotent by name, including a write whose response/readback was lost."""
     _salt(salt)
     _name(name)
-    records, keys = _read(path), _fetch(api)
+    backend = _Keys(api, v8)
+    records, keys = _read(path), backend.fetch()
     existing = next((record for record in records if record["name"] == name), None)
     if existing:
         if not _matches(existing, keys, salt):
@@ -159,11 +218,10 @@ def create_key(api, path, salt, name, primary_key=None):
     # Preserve attribution even if the process exits after the server applies PATCH.
     _write(path, records)
     try:
-        # old==new updates an existing exact value or appends if absent.
-        api(ROUTE, "PATCH", {"old": key, "new": key})
+        backend.append(key)
     except Exception:
         pass  # The response can fail after mutation; the readback decides success.
-    keys = _fetch(api)
+    keys = backend.fetch()
     if not _matches(record, keys, salt):
         raise ValueError("Client-key creation was not confirmed; its pending record was retained. Refresh before retrying.")
     record["state"] = "active"
@@ -171,27 +229,32 @@ def create_key(api, path, salt, name, primary_key=None):
     return _selected(records, keys, salt, name)
 
 
-def revoke_key(api, path, salt, name, primary_key=None):
-    """Delete one exact named value. Never delete by index or replace an array."""
+def revoke_key(api, path, salt, name, primary_key=None, v8=None):
+    """Delete one exact named value. Never delete by index.
+
+    v0 deletes by value; v8 rewrites the freshly read list without that value.
+    """
     _salt(salt)
     if not isinstance(primary_key, str) or not primary_key.strip():
         raise ValueError("Primary-key protection is required before revoking client keys.")
-    records, keys = _read(path), _fetch(api)
+    backend = _Keys(api, v8)
+    records, keys = _read(path), backend.fetch()
     record = _find(records, name)
     matches = _matches(record, keys, salt)
     if matches:
         if len(set(matches)) != 1:
             raise ValueError("Named client key is ambiguous; no changes were made.")
         key = matches[0]
-        # DELETE's backend contract compares TrimSpace(value), not exact bytes.
+        # v0 DELETE compares TrimSpace(value), not exact bytes. v8 removes the
+        # exact value, but keep one protection rule for both contracts.
         if (primary_key is not None and key.strip() == str(primary_key).strip()) or any(
                 other != key and other.strip() == key.strip() for other in keys):
             raise ValueError("This key is protected or ambiguous; no changes were made.")
         try:
-            api(ROUTE + "?" + urlencode({"value": key}), "DELETE")
+            backend.remove(key)
         except Exception:
             pass
-        keys = _fetch(api)
+        keys = backend.fetch()
         if _matches(record, keys, salt):
             raise ValueError("Client-key revocation was not confirmed; its record was retained. Refresh before retrying.")
     records.remove(record)
@@ -199,10 +262,10 @@ def revoke_key(api, path, salt, name, primary_key=None):
     return {"client_keys": _rows(records, keys, salt), "revoked": True, "name": name}
 
 
-def copy_key(api, path, salt, name, primary_key=None, runner=subprocess.run):
+def copy_key(api, path, salt, name, primary_key=None, runner=subprocess.run, v8=None):
     """The raw key goes only to wl-copy stdin, never argv, output or registry."""
     _salt(salt)
-    records, keys = _read(path), _fetch(api)
+    records, keys = _read(path), _Keys(api, v8).fetch()
     record = _find(records, name)
     matches = _matches(record, keys, salt)
     if len(set(matches)) != 1:

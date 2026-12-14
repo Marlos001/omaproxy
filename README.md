@@ -76,7 +76,7 @@ Choose a model from **Settings → Show models**. Provider OAuth tokens stay wit
 | xAI | ✓ | Not yet supported |
 | OpenAI-compatible API endpoints | API-key form | Not yet supported |
 
-¹ The installer pins a reviewed CLIProxyAPI release; see the [installer trust policy](docs/installer-security.md). Gemini, Qwen, and GitHub Copilot require a compatible backend; unsupported login options are hidden. Provider capabilities and quota endpoints can change.
+¹ The installer pins a reviewed CLIProxyAPI release; see the [installer trust policy](docs/installer-security.md). Gemini, Qwen, and GitHub Copilot require a compatible backend; unsupported login options are hidden. GitHub Copilot sign-in needs CLIProxyAPI v8.1.0 or newer (`-copilot-login`); after replacing a custom executable, run `setup --binary` again so the new login options are detected. Provider capabilities and quota endpoints can change.
 
 Codex's `prolite` plan is displayed as **PRO · 5×** and `pro` as **PRO · 20×**. These labels describe plan tiers, not remaining tokens or temporary promotions. Monthly-only plans show their overall monthly allowance instead of an invented weekly window.
 
@@ -89,6 +89,10 @@ Enter its base URL (without `/v1`), management key, and optionally a client API
 key for model discovery, then choose **Test and save connection**. No local
 CLIProxyAPI installation is required. Accounts and quotas use the management
 key; provider OAuth credentials remain on the server.
+
+OmaProxy uses the server's v8 management API, and the legacy v0 API only for
+servers that predate it. CLIProxyAPI retires `/v0/management` on
+January 1, 2027; see [management API contracts](docs/management-api.md).
 
 Use HTTPS, or loopback HTTP through an existing SSH tunnel. Remote mode shows
 connection health instead of local service controls. Add new accounts through

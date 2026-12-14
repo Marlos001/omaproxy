@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 import client_keys
 import diagnostics
+import management
 
 
 class Management:
@@ -44,7 +45,12 @@ class Management:
 
 
 class ClientKeyTests(unittest.TestCase):
+    """The v0 contract: exact per-value PATCH and DELETE operations."""
+
     def setUp(self):
+        contract = patch.object(management, "is_v8", return_value=False)
+        contract.start()
+        self.addCleanup(contract.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.path = Path(self.temp.name) / "private" / "client-keys.json"

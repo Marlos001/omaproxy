@@ -14,7 +14,10 @@ from unittest.mock import patch
 import sys
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
+import management
 import omaproxy
+import providers
+import routing
 import urllib.error
 import urllib.request
 
@@ -35,7 +38,10 @@ class BackendIntegration(unittest.TestCase):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 cls.received.append((self.path, self.headers.get("Authorization"), body))
                 if body.get("stream"):
-                    result = b'data: {"id":"test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"hello"}}]}\n\ndata: [DONE]\n\n'
+                    # Newer backends (v8.1.x) require a chunk carrying finish_reason.
+                    result = (b'data: {"id":"test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"hello"}}]}\n\n'
+                              b'data: {"id":"test","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
+                              b'data: [DONE]\n\n')
                     content_type = "text/event-stream"
                 else:
                     result = json.dumps({"id": "test", "object": "chat.completion", "model": "mock-model",
@@ -100,11 +106,13 @@ class BackendIntegration(unittest.TestCase):
         self.assertIn("test-model", [x["id"] for x in self.call("/v1/models")["data"]])
 
     def test_management_key_is_separate_from_client_key(self):
+        v8 = management.is_v8(lambda route: self.call(route, key="test-management-key"))
+        route = "/v8/management/credentials" if v8 else "/v0/management/auth-files"
         with self.assertRaises(urllib.error.HTTPError) as error:
-            self.call("/v0/management/auth-files")
+            self.call(route)
         self.assertEqual(error.exception.code, 401)
         error.exception.close()
-        self.assertEqual(self.call("/v0/management/auth-files", key="test-management-key")["files"], [])
+        self.assertEqual(self.call(route, key="test-management-key")["files"], [])
 
     def test_routes_completion_and_alias_to_mock_upstream(self):
         result = self.call("/v1/chat/completions", {"model": "test-model", "messages": [{"role": "user", "content": "Hi"}]})
@@ -120,17 +128,17 @@ class BackendIntegration(unittest.TestCase):
             result = omaproxy.custom_provider({"name": "added", "url": f"http://127.0.0.1:{self.upstream.server_port}/v1",
                 "key": "fake-added-key", "models": "added-model"})
             self.assertIn("added", result["message"])
-            entries = omaproxy.api("openai-compatibility")["openai-compatibility"]
+            entries = providers.list_providers(omaproxy.api)["custom_providers"]
         self.assertEqual({entry["name"] for entry in entries}, {"mock", "added"})
 
     def test_bridge_changes_routing_strategy(self):
         cfg = {"port": self.port, "api_key": "test-client-key", "management_key": "test-management-key"}
         with patch.object(omaproxy, "settings", return_value=cfg):
             try:
-                omaproxy.api("routing/strategy", "PUT", {"value": "fill-first"})
-                self.assertEqual(omaproxy.api("routing/strategy")["strategy"], "fill-first")
+                routing.update_settings(omaproxy.api, {"strategy": "fill-first"})
+                self.assertEqual(routing.read_settings(omaproxy.api)["values"]["strategy"], "fill-first")
             finally:
-                omaproxy.api("routing/strategy", "PUT", {"value": "round-robin"})
+                routing.update_settings(omaproxy.api, {"strategy": "round-robin"})
 
     def test_streaming_completion(self):
         result = self.call("/v1/chat/completions", {"model": "test-model", "stream": True,

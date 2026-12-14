@@ -16,6 +16,7 @@ import urllib.error
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 import routing
+from management import PROBE
 
 
 class Management:
@@ -171,19 +172,25 @@ def isolated_backend():
             'openai-compatibility: [{name: mock, base-url: "http://127.0.0.1:1/v1", api-key-entries: [{api-key: fake-upstream-key, weight: 4}], models: [{name: mock-model, alias: mock-alias}]}]\n')
         process = subprocess.Popen([os.environ["OMAPROXY_TEST_BINARY"], "--config", str(config), "--local-model"],
                                    cwd=temp, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        def api(route, method="GET", body=None):
+        def api(route, method="GET", body=None, response_headers=None, headers=None):
             request = urllib.request.Request(f"http://127.0.0.1:{port}" + route,
                 method=method, data=None if body is None else json.dumps(body).encode(),
-                headers={"Authorization": "Bearer fake-management-key", "Content-Type": "application/json"})
+                headers={"Authorization": "Bearer fake-management-key", "Content-Type": "application/json",
+                         **(headers or {})})
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             with opener.open(request, timeout=4) as response:
+                if response_headers is not None:
+                    response_headers.update(response.headers)
                 return json.load(response)
         try:
             for _ in range(100):
                 if process.poll() is not None:
                     raise RuntimeError("Isolated backend exited.")
                 try:
-                    api(routing.V0 + "routing/strategy")
+                    api(PROBE)
+                    break
+                except urllib.error.HTTPError as error:
+                    error.close()  # Any HTTP answer, including v0-only 404, means it is listening.
                     break
                 except (OSError, urllib.error.URLError):
                     time.sleep(0.1)
@@ -209,7 +216,10 @@ class RoutingBackendTests(unittest.TestCase):
                 changes.update({"session-affinity": True, "session-affinity-ttl": "30m",
                                 "session-affinity-subagents": False})
             routing.update_settings(api, changes, "v7.2.154")
-            self.assertTrue(api(routing.V0 + "ws-auth")["ws-auth"])
+            # An unrelated setting survives; v8 stores ws-auth under the AI Studio provider.
+            unrelated = (api("/v8/management/config/oauth/providers/aistudio/ws-auth") if discovered["v8_config"]
+                         else api(routing.V0 + "ws-auth")["ws-auth"])
+            self.assertIs(unrelated, True)
             saved = config.read_text()
             for comment in ("fixture comment must survive", "retry comment", "unrelated comment"):
                 self.assertIn(comment, saved)

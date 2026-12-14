@@ -6,11 +6,12 @@ import os
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 import urllib.error
 import urllib.parse
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
+import management
 import providers
 
 
@@ -42,6 +43,13 @@ class Management:
 
 
 class ProviderTests(unittest.TestCase):
+    """The v0 contract: per-provider PATCH and DELETE, array PUT only to create."""
+
+    def setUp(self):
+        contract = patch.object(management, "is_v8", return_value=False)
+        contract.start()
+        self.addCleanup(contract.stop)
+
     def test_listing_is_allowlisted(self):
         backend = Management()
         result = providers.list_providers(backend)

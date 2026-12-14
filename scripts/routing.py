@@ -2,6 +2,8 @@
 import re
 import urllib.error
 
+from management import PROBE
+
 V0 = "/v0/management/"
 V8_ROUTING = "/v8/management/config/routing"
 STRATEGIES = ("round-robin", "weighted-round-robin", "fill-first")
@@ -29,26 +31,29 @@ def supports_weights(backend_version):
 
 
 def read_settings(api, backend_version=None):
-    """GET-only capability discovery. Never return the backend config document."""
+    """GET-only capability discovery. Never return the backend config document.
+
+    v8 backends are read only through /v8: CLIProxyAPI retires /v0/management on
+    2027-01-01. The v0 reads remain for older backends without the v8 contract.
+    """
     values, capabilities = {}, {}
-    strategy = _optional_get(api, V0 + "routing/strategy")
-    if isinstance(strategy, dict) and isinstance(strategy.get("strategy"), str):
-        values["strategy"] = strategy["strategy"]
-        capabilities["strategy"] = True
-    for field in SCALARS:
-        response = _optional_get(api, V0 + field)
-        if isinstance(response, dict) and type(response.get(field)) is int:
-            values[field] = response[field]
-            capabilities[field] = True
     tree = _optional_get(api, V8_ROUTING)
     v8 = isinstance(tree, dict)
     if not v8:
         # A missing subtree is possible on a fresh v8 config. This safe scalar
         # identifies the v8 config API without reading credentials or full YAML.
-        v8 = _optional_get(api, "/v8/management/config/config-version") == 8
+        v8 = _optional_get(api, PROBE) == 8
     if v8:
         tree = tree if isinstance(tree, dict) else {}
-        capabilities.update({field: True for field in AFFINITY + COOLDOWN})
+        # Every routing field is editable through one v8 routing PATCH. Omitted
+        # fields report the backend's effective defaults, as v0 GETs did.
+        capabilities.update({field: True for field in ("strategy",) + SCALARS + AFFINITY + COOLDOWN})
+        strategy = tree.get("strategy")
+        values["strategy"] = strategy if isinstance(strategy, str) and strategy else "round-robin"
+        retry = tree.get("retry", {})
+        retry = retry if isinstance(retry, dict) else {}
+        for field in SCALARS:
+            values[field] = retry[field] if type(retry.get(field)) is int else 0
         for field in AFFINITY:
             value = tree.get(field)
             if field == "session-affinity-ttl":
@@ -56,19 +61,19 @@ def read_settings(api, backend_version=None):
             else:
                 values[field] = value if type(value) is bool else field.endswith("subagents")
         cooling = tree.get("cooldown", {})
-        if isinstance(cooling, dict):
-            for field in COOLDOWN:
-                values[field] = cooling.get(field) if type(cooling.get(field)) is bool else False
-        retry = tree.get("retry", {})
-        if isinstance(retry, dict):
-            for field in SCALARS:
-                if type(retry.get(field)) is int:
-                    values[field] = retry[field]
-                    capabilities[field] = True
-        if isinstance(tree.get("strategy"), str):
-            values["strategy"] = tree["strategy"]
-            capabilities["strategy"] = True
+        cooling = cooling if isinstance(cooling, dict) else {}
+        for field in COOLDOWN:
+            values[field] = cooling.get(field) if type(cooling.get(field)) is bool else False
     else:
+        strategy = _optional_get(api, V0 + "routing/strategy")
+        if isinstance(strategy, dict) and isinstance(strategy.get("strategy"), str):
+            values["strategy"] = strategy["strategy"]
+            capabilities["strategy"] = True
+        for field in SCALARS:
+            response = _optional_get(api, V0 + field)
+            if isinstance(response, dict) and type(response.get(field)) is int:
+                values[field] = response[field]
+                capabilities[field] = True
         config = _optional_get(api, V0 + "config")
         if isinstance(config, dict):
             routing = config.get("routing", {})

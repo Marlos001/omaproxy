@@ -2,13 +2,21 @@
 
 Credentials stay in this module and travel in management request bodies only.
 The request callable used for explicit tests must refuse redirects and proxies.
+
+The v8 management contract keeps providers at ``api-keys.openai-compatibility``,
+names each credential list ``keys`` instead of ``api-key-entries``, and only
+replaces lists whole. ``_Backend`` translates that shape at the boundary so the
+validation and confirmation logic below is identical for v0 and v8.
 """
 import copy
 import re
 import urllib.error
 import urllib.parse
 
+import management
+
 ROUTE = "/v0/management/openai-compatibility"
+V8_ROUTE = "/v8/management/config/api-keys/openai-compatibility"
 MAX_WEIGHT = 1_000_000
 
 
@@ -34,12 +42,94 @@ def _name(value):
     return value
 
 
-def _entries(api):
-    response = api(ROUTE)
-    entries = response.get("openai-compatibility") if isinstance(response, dict) else None
-    if not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
-        raise ValueError("The backend returned an unsupported provider list.")
-    return entries
+def _strip_auth_index(item):
+    # auth_index is a backend display identifier, never stored config.
+    item.pop("auth_index", None)
+    item.pop("auth-index", None)
+
+
+class _Backend:
+    """Provider reads and writes through the backend's management contract."""
+
+    def __init__(self, api, v8=None):
+        self.api = api
+        self._v8 = v8
+        self.tag = ""
+
+    @property
+    def v8(self):
+        # Detect lazily, so validation failures never reach the backend.
+        if self._v8 is None:
+            self._v8 = management.is_v8(self.api)
+        return self._v8
+
+    def entries(self):
+        if self.v8:
+            headers = {}
+            try:
+                entries = self.api(V8_ROUTE, response_headers=headers)
+            except urllib.error.HTTPError as error:
+                # A v8 config without this list simply has no custom providers.
+                if error.code != 404:
+                    raise
+                error.close()
+                entries = []
+            self.tag = management.etag(headers)
+            if isinstance(entries, list) and all(isinstance(entry, dict) for entry in entries):
+                entries = [self._from_v8(entry) for entry in entries]
+        else:
+            response = self.api(ROUTE)
+            entries = response.get("openai-compatibility") if isinstance(response, dict) else None
+        if not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
+            raise ValueError("The backend returned an unsupported provider list.")
+        return entries
+
+    @staticmethod
+    def _from_v8(entry):
+        entry = copy.deepcopy(entry)
+        _strip_auth_index(entry)
+        keys = entry.pop("keys", [])
+        if isinstance(keys, list):
+            for key in keys:
+                if isinstance(key, dict):
+                    _strip_auth_index(key)
+        entry["api-key-entries"] = keys
+        return entry
+
+    @staticmethod
+    def _to_v8(entry):
+        entry = copy.deepcopy(entry)
+        # v8 requires a keys list on every provider, even when it is empty.
+        entry["keys"] = entry.pop("api-key-entries", None) or []
+        return entry
+
+    def _replace(self, entries):
+        # The v8 config API has no per-item operation: lists are replaced whole,
+        # from the list read immediately before, guarded by If-Match when offered.
+        headers = {"If-Match": self.tag} if self.tag else None
+        self.api(V8_ROUTE, "PUT", [self._to_v8(entry) for entry in entries], headers=headers)
+
+    def patch(self, entries, name, patch):
+        if self.v8:
+            updated = copy.deepcopy(entries)
+            next(entry for entry in updated if entry.get("name") == name).update(copy.deepcopy(patch))
+            self._replace(updated)
+        else:
+            self.api(ROUTE, "PATCH", {"name": name, "value": patch})
+
+    def append(self, entries, new):
+        if self.v8:
+            self._replace(copy.deepcopy(entries) + [new])
+        else:
+            # v0 has no append operation. Never replace unrelated definitions when
+            # editing/removing; only creation needs a locked array read + PUT.
+            self.api(ROUTE, "PUT", copy.deepcopy(entries) + [new])
+
+    def remove(self, entries, name):
+        if self.v8:
+            self._replace([entry for entry in entries if entry.get("name") != name])
+        else:
+            self.api(ROUTE + "?" + urllib.parse.urlencode({"name": name}), "DELETE")
 
 
 def _target(entries, name):
@@ -75,8 +165,8 @@ def _public(entry):
                             for index, key in enumerate(keys) if isinstance(key, dict)]}
 
 
-def list_providers(api):
-    return {"custom_providers": [_public(entry) for entry in _entries(api)]}
+def list_providers(api, v8=None):
+    return {"custom_providers": [_public(entry) for entry in _Backend(api, v8).entries()]}
 
 
 def _models(value, previous):
@@ -106,13 +196,14 @@ def _models(value, previous):
     return result
 
 
-def upsert_provider(api, payload, *, weights_supported=False, create_only=False):
+def upsert_provider(api, payload, *, weights_supported=False, create_only=False, v8=None):
     if not isinstance(payload, dict):
         raise ValueError("Provide a provider object.")
     if set(payload) - {"name", "url", "key", "models", "weight", "credential_index", "disabled"}:
         raise ValueError("Unsupported provider field.")
     name = _name(payload.get("name"))
-    entries = _entries(api)
+    backend = _Backend(api, v8)
+    entries = backend.entries()
     old = _target(entries, name)
     if old and create_only:
         raise ValueError("That provider already exists. Choose a different name.")
@@ -159,8 +250,7 @@ def upsert_provider(api, payload, *, weights_supported=False, create_only=False)
                 keys[index]["weight"] = payload["weight"]
         # auth_index is a backend display identifier, never stored config.
         for credential in keys:
-            credential.pop("auth_index", None)
-            credential.pop("auth-index", None)
+            _strip_auth_index(credential)
         patch["api-key-entries"] = keys
     elif not old:
         patch["api-key-entries"] = []
@@ -175,13 +265,10 @@ def upsert_provider(api, payload, *, weights_supported=False, create_only=False)
         if not patch:
             raise ValueError("Provide at least one provider change.")
         # Omission of api-key-entries preserves ALL credentials when key is blank.
-        api(ROUTE, "PATCH", {"name": name, "value": patch})
+        backend.patch(entries, name, patch)
     else:
-        new = {"name": name, **patch}
-        # v0 has no append operation. Never replace unrelated definitions when
-        # editing/removing; only creation needs a locked array read + PUT.
-        api(ROUTE, "PUT", copy.deepcopy(entries) + [new])
-    confirmed = _target(_entries(api), name)
+        backend.append(entries, {"name": name, **patch})
+    confirmed = _target(backend.entries(), name)
     if not confirmed:
         raise ValueError("Backend did not confirm the provider. Refresh before retrying.")
     for field in ("base-url", "models", "disabled"):
@@ -190,28 +277,30 @@ def upsert_provider(api, payload, *, weights_supported=False, create_only=False)
     if "api-key-entries" in patch:
         confirmed_keys = copy.deepcopy(confirmed.get("api-key-entries", []))
         for credential in confirmed_keys:
-            credential.pop("auth_index", None)
-            credential.pop("auth-index", None)
+            _strip_auth_index(credential)
         if confirmed_keys != patch["api-key-entries"]:
             raise ValueError("Backend did not confirm the credential changes. Refresh before retrying.")
     return {"message": "API provider updated." if old else "API provider added. Its models are now available.",
             "custom_provider": _public(confirmed)}
 
 
-def remove_provider(api, name):
+def remove_provider(api, name, v8=None):
     name = _name(name)
-    if not _target(_entries(api), name):
+    backend = _Backend(api, v8)
+    entries = backend.entries()
+    if not _target(entries, name):
         raise ValueError("That provider does not exist.")
-    api(ROUTE + "?" + urllib.parse.urlencode({"name": name}), "DELETE")
-    if _target(_entries(api), name):
+    backend.remove(entries, name)
+    remaining = backend.entries()
+    if _target(remaining, name):
         raise ValueError("Backend did not confirm provider removal. Refresh before retrying.")
-    return {"message": "API provider removed.", "custom_providers": list_providers(api)["custom_providers"]}
+    return {"message": "API provider removed.", "custom_providers": [_public(entry) for entry in remaining]}
 
 
-def test_provider(api, name, request_fn, *, credential_index=0):
+def test_provider(api, name, request_fn, *, credential_index=0, v8=None):
     """Explicit GET /models only. Never infer a model or make a completion call."""
     name = _name(name)
-    entry = _target(_entries(api), name)
+    entry = _target(_Backend(api, v8).entries(), name)
     if entry is None:
         raise ValueError("That provider does not exist.")
     url = validate_url(entry.get("base-url", ""))

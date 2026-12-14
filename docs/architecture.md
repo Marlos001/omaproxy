@@ -49,21 +49,24 @@ translation between supported API formats, model discovery, routing, retries,
 and account selection belong here. Reimplementing those inside a desktop
 shell plugin would duplicate the engine and couple shell stability to requests.
 
-The bridge uses these interfaces:
+The bridge uses these interfaces. Management routes go through the v8 API
+(`/v8/management/...`) whenever the backend offers it, because CLIProxyAPI
+retires `/v0/management` on 2027-01-01. The legacy v0 routes remain only for
+older backends. See [management API contracts](management-api.md).
 
 | Interface | Use |
 | --- | --- |
 | `--help` | Discover available native provider login flags |
-| `GET /<provider>-auth-url` | Start browser OAuth without a terminal |
-| `GET /get-auth-status` | Observe authentication completion |
-| `POST /oauth-callback` | Submit a manually pasted callback |
-| `DELETE /oauth-session` | Cancel pending sign-in |
-| `GET /v0/management/auth-files` | Sanitized account status |
-| `PATCH /v0/management/auth-files/status` | Pause/resume a specific account |
+| `GET /oauth/auth-url?provider=` (v0: `/<provider>-auth-url`) | Start browser OAuth without a terminal |
+| `GET /oauth/status` (v0: `/get-auth-status`) | Observe authentication completion |
+| `POST /oauth/callback` (v0: `/oauth-callback`) | Submit a manually pasted callback |
+| `DELETE /oauth/session` (v0: `/oauth-session`) | Cancel pending sign-in |
+| `GET /credentials` (v0: `/auth-files`) | Sanitized account status |
+| `PATCH /credentials/status` (v0: `/auth-files/status`) | Pause/resume a specific account |
 | `GET /v1/models` | Models available to the client key |
-| `POST /api-call` | Provider quota lookups with backend token substitution |
-| `PUT /routing/strategy` | Native account routing settings |
-| `PUT /openai-compatibility` | Native API-provider setup |
+| `POST /requests/api-call` (v0: `/api-call`) | Provider quota lookups with backend token substitution |
+| `PATCH /config/routing` (v0: `/routing/strategy`) | Native account routing settings |
+| `/config/api-keys/openai-compatibility` (v0: `/openai-compatibility`) | Native API-provider setup |
 
 Authentication is initiated through the backend management API. Browser opening
 is the only external UI step. Device codes, polling, cancel, and callback URL

@@ -54,8 +54,7 @@ def probe(binary):
 
 
 def provider_capabilities(bridge, info):
-    return [{'id': ident, 'name': name, 'flag': flag, 'available': flag in info['flags']}
-            for ident, name, flag in bridge.PROVIDERS]
+    return bridge.provider_capabilities(info['flags'])
 
 
 def update_supported(bridge):
@@ -70,14 +69,22 @@ def running_version(request, cfg):
     The localhost request has a two-second timeout. This lookup does not probe
     the installed executable.
     """
-    headers = {}
-    try:
-        request(f'http://127.0.0.1:{cfg["port"]}/v0/management/auth-files',
-                cfg['management_key'], timeout=2, response_headers=headers)
-        return normalized_version(next((value for key, value in headers.items()
-                                         if key.lower() == 'x-cpa-version'), ''))
-    except (OSError, ValueError, urllib.error.URLError):
-        return ''
+    # v8 first: CLIProxyAPI retires /v0/management on 2027-01-01. A 404 means
+    # an older backend, which still answers on the v0 route.
+    for route in ('/v8/management/credentials', '/v0/management/auth-files'):
+        headers = {}
+        try:
+            request(f'http://127.0.0.1:{cfg["port"]}{route}',
+                    cfg['management_key'], timeout=2, response_headers=headers)
+            return normalized_version(next((value for key, value in headers.items()
+                                             if key.lower() == 'x-cpa-version'), ''))
+        except urllib.error.HTTPError as error:
+            error.close()
+            if error.code != 404:
+                return ''
+        except (OSError, ValueError, urllib.error.URLError):
+            return ''
+    return ''
 
 
 def managed_binary(bridge, cfg):
@@ -147,7 +154,7 @@ def check_updates(bridge):
 # Runs inside a fresh network namespace. stdout contains a fixed receipt only;
 # backend logs go to /dev/null and credentials arrive over stdin, never argv.
 _SANDBOX_PROBE = r'''
-import json, subprocess, sys, time, urllib.request
+import json, subprocess, sys, time, urllib.error, urllib.request
 cfg = json.load(sys.stdin)
 args = ['/backend', '--config', '/validation/config.yaml']
 if cfg['local_model']: args += ['-local-model']
@@ -157,12 +164,21 @@ try:
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline and p.poll() is None:
         try:
-            for route, key, field in [('v0/management/auth-files', cfg['management_key'], 'files'), ('v1/models', cfg['api_key'], 'data')]:
-                req = urllib.request.Request('http://127.0.0.1:%s/%s' % (cfg['port'], route), headers={'Authorization': 'Bearer ' + key})
-                with opener.open(req, timeout=.4) as response:
-                    if field not in json.load(response): raise ValueError()
-                    version = response.headers.get('X-CPA-VERSION', '')
-                    if route.startswith('v0/') and version.lstrip('v') != cfg['version'].lstrip('v'): raise ValueError()
+            # The management check prefers v8 (v0 is retired upstream on
+            # 2027-01-01); only a 404 from v8 tries the older v0 route.
+            checks = [(('v8/management/credentials', 'v0/management/auth-files'), cfg['management_key'], 'files', True),
+                      (('v1/models',), cfg['api_key'], 'data', False)]
+            for routes, key, field, management in checks:
+                for route in routes:
+                    req = urllib.request.Request('http://127.0.0.1:%s/%s' % (cfg['port'], route), headers={'Authorization': 'Bearer ' + key})
+                    try:
+                        with opener.open(req, timeout=.4) as response:
+                            if field not in json.load(response): raise ValueError()
+                            version = response.headers.get('X-CPA-VERSION', '')
+                            if management and version.lstrip('v') != cfg['version'].lstrip('v'): raise ValueError()
+                        break
+                    except urllib.error.HTTPError as error:
+                        if error.code != 404 or route == routes[-1]: raise
             print('{"validated":true}')
             break
         except Exception:
