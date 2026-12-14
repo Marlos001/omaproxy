@@ -2,7 +2,7 @@
 import re
 import urllib.error
 
-from management import PROBE
+import management
 
 V0 = "/v0/management/"
 V8_ROUTING = "/v8/management/config/routing"
@@ -30,19 +30,20 @@ def supports_weights(backend_version):
     return bool(match and tuple(map(int, match.groups())) >= (7, 2, 154))
 
 
-def read_settings(api, backend_version=None):
+def read_settings(api, backend_version=None, *, v8=None):
     """GET-only capability discovery. Never return the backend config document.
 
     v8 backends are read only through /v8: CLIProxyAPI retires /v0/management on
     2027-01-01. The v0 reads remain for older backends without the v8 contract.
     """
     values, capabilities = {}, {}
-    tree = _optional_get(api, V8_ROUTING)
-    v8 = isinstance(tree, dict)
-    if not v8:
+    tree = _optional_get(api, V8_ROUTING) if v8 is not False else None
+    if v8 is None and isinstance(tree, dict):
+        v8 = True
+    if v8 is None:
         # A missing subtree is possible on a fresh v8 config. This safe scalar
         # identifies the v8 config API without reading credentials or full YAML.
-        v8 = _optional_get(api, PROBE) == 8
+        v8 = management.is_v8(api)
     if v8:
         tree = tree if isinstance(tree, dict) else {}
         # Every routing field is editable through one v8 routing PATCH. Omitted
@@ -156,7 +157,7 @@ def update_settings(api, changes, backend_version=None):
             except Exception as error:
                 raise ValueError("Routing update failed; fields already applied: " +
                                  (", ".join(applied) or "none") + ". Refresh settings before retrying.") from error
-    refreshed = read_settings(api, backend_version)
+    refreshed = read_settings(api, backend_version, v8=snapshot["v8_config"])
     mismatches = [field for field, value in changes.items() if refreshed["values"].get(field) != value]
     if mismatches:
         raise ValueError("Backend did not confirm all routing changes. Refresh settings before retrying.")

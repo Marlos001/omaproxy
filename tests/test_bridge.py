@@ -158,7 +158,8 @@ class BridgeTests(unittest.TestCase):
 
     def test_api_uses_loopback_with_management_key(self):
         self.configure()
-        with patch.object(bridge, "request", return_value={}) as request:
+        missing = urllib.error.HTTPError(bridge.management.PROBE, 404, "missing", {}, io.BytesIO())
+        with patch.object(bridge, "_CONTRACTS", {}), patch.object(bridge, "request", side_effect=[missing, {}]) as request:
             bridge.api("auth-files/status", "PATCH", {"name": "x", "disabled": True})
         self.assertEqual(request.call_args.args, ("http://127.0.0.1:18317/v0/management/auth-files/status",
                          "management-secret", "PATCH", {"name": "x", "disabled": True}))

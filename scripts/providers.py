@@ -103,9 +103,11 @@ class _Backend:
         entry["keys"] = entry.pop("api-key-entries", None) or []
         return entry
 
-    def _replace(self, entries):
+    def _replace(self, original, entries):
         # The v8 config API has no per-item operation: lists are replaced whole,
         # from the list read immediately before, guarded by If-Match when offered.
+        if not self.tag and self.entries() != original:
+            raise ValueError("Provider list changed. Refresh before retrying.")
         headers = {"If-Match": self.tag} if self.tag else None
         self.api(V8_ROUTE, "PUT", [self._to_v8(entry) for entry in entries], headers=headers)
 
@@ -113,13 +115,13 @@ class _Backend:
         if self.v8:
             updated = copy.deepcopy(entries)
             next(entry for entry in updated if entry.get("name") == name).update(copy.deepcopy(patch))
-            self._replace(updated)
+            self._replace(entries, updated)
         else:
             self.api(ROUTE, "PATCH", {"name": name, "value": patch})
 
     def append(self, entries, new):
         if self.v8:
-            self._replace(copy.deepcopy(entries) + [new])
+            self._replace(entries, entries + [new])
         else:
             # v0 has no append operation. Never replace unrelated definitions when
             # editing/removing; only creation needs a locked array read + PUT.
@@ -127,7 +129,7 @@ class _Backend:
 
     def remove(self, entries, name):
         if self.v8:
-            self._replace([entry for entry in entries if entry.get("name") != name])
+            self._replace(entries, [entry for entry in entries if entry.get("name") != name])
         else:
             self.api(ROUTE + "?" + urllib.parse.urlencode({"name": name}), "DELETE")
 
@@ -268,7 +270,8 @@ def upsert_provider(api, payload, *, weights_supported=False, create_only=False,
         backend.patch(entries, name, patch)
     else:
         backend.append(entries, {"name": name, **patch})
-    confirmed = _target(backend.entries(), name)
+    saved = backend.entries()
+    confirmed = _target(saved, name)
     if not confirmed:
         raise ValueError("Backend did not confirm the provider. Refresh before retrying.")
     for field in ("base-url", "models", "disabled"):
@@ -281,7 +284,7 @@ def upsert_provider(api, payload, *, weights_supported=False, create_only=False,
         if confirmed_keys != patch["api-key-entries"]:
             raise ValueError("Backend did not confirm the credential changes. Refresh before retrying.")
     return {"message": "API provider updated." if old else "API provider added. Its models are now available.",
-            "custom_provider": _public(confirmed)}
+            "custom_provider": _public(confirmed), "custom_providers": [_public(entry) for entry in saved]}
 
 
 def remove_provider(api, name, v8=None):

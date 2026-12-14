@@ -3,6 +3,7 @@
 import argparse
 import concurrent.futures
 import contextvars
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import gzip
@@ -734,7 +735,7 @@ def _auth_action(action, provider=None, payload=None):
             query = urllib.parse.urlencode({"provider": V8_OAUTH_PROVIDERS[provider], "is_webui": "true"})
             response = api(management.V8 + "oauth/auth-url?" + query, timeout=30)
         else:
-            response = api(route + "-auth-url?is_webui=true", timeout=30)
+            response = api(management.V0 + route + "-auth-url?is_webui=true", timeout=30)
         url = response.get("url", "")
         if urllib.parse.urlsplit(url).scheme != "https":
             raise ValueError("The backend did not return a secure sign-in URL.")
@@ -786,10 +787,17 @@ def logs_snapshot():
     return {"logs": output[-18000:]}
 
 
-def custom_provider(payload):
-    CONFIG.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with (CONFIG / "management.lock").open("w") as lock:
+@contextmanager
+def management_lock():
+    directory = state_dir(settings())
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (directory / "management.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def custom_provider(payload):
+    with management_lock():
         return _custom_provider(payload)
 
 
@@ -892,9 +900,7 @@ def _main():
             if args.action == "client-keys":
                 result = client_keys.list_keys(*key_args, primary_key=cfg["api_key"])
             else:
-                state_dir(settings()).mkdir(parents=True, exist_ok=True, mode=0o700)
-                with (state_dir(settings()) / "management.lock").open("w") as lock:
-                    fcntl.flock(lock, fcntl.LOCK_EX)
+                with management_lock():
                     operation = {"client-create": client_keys.create_key, "client-revoke": client_keys.revoke_key,
                                  "client-copy": client_keys.copy_key}[args.action]
                     result = operation(*key_args, args.name, primary_key=cfg["api_key"])
@@ -908,15 +914,12 @@ def _main():
             elif args.action == "custom-test":
                 result = providers.test_provider(api, args.name, request, credential_index=args.credential_index)
             else:
-                state_dir(settings()).mkdir(parents=True, exist_ok=True, mode=0o700)
-                with (state_dir(settings()) / "management.lock").open("w") as lock:
-                    fcntl.flock(lock, fcntl.LOCK_EX)
+                with management_lock():
                     if args.action == "custom-remove":
                         result = providers.remove_provider(api, args.name)
                     else:
                         result = providers.upsert_provider(api, json.loads(sys.stdin.readline()),
                                  weights_supported=routing.supports_weights(settings().get("version")))
-                        result.update(providers.list_providers(api))
             result["provider_weights_supported"] = routing.supports_weights(settings().get("version"))
         elif args.action.startswith("auth-"):
             payload = json.loads(sys.stdin.readline()) if args.action == "auth-callback" else None
@@ -932,9 +935,7 @@ def _main():
         elif args.action in ("routing", "routing-save"):
             import routing
             payload = {"strategy": args.strategy} if args.action == "routing" else json.loads(sys.stdin.readline())
-            CONFIG.mkdir(parents=True, exist_ok=True, mode=0o700)
-            with (CONFIG / "management.lock").open("w") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
+            with management_lock():
                 result = routing.update_settings(api, payload, settings().get("version"))
             result["preferences"] = {"routing": result["routing_settings"]["values"].get("strategy", "")}
         elif args.action in ("start", "stop", "restart"):

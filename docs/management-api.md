@@ -32,7 +32,7 @@ treated as a v0 server.
 
 The bridge (`scripts/omaproxy.py`) caches the answer for each connection for
 the lifetime of one command. Status polling, the most frequent command, adds
-one loopback read per run. The modules for client keys, providers and routing
+one read per run over the selected local or remote connection. The modules for client keys, providers and routing
 detect the contract lazily, only when they actually talk to the backend.
 
 ## Route map
@@ -82,11 +82,11 @@ every mutation follows the same pattern:
 4. Read the list again. Success is reported only when that read-back confirms
    the change. This is the same confirmation step OmaProxy already used for v0.
 
-v8.0.13 sends no ETag. On that release, a write from a different management
-client between steps 2 and 3 is not detected. This is the same exposure
-v0 provider creation already had (read, then `PUT` the whole array). The local
-lock still serializes OmaProxy's own commands, and the read-back still refuses
-to claim a change that did not happen.
+When a read returns no ETag (including on v8.0.13), OmaProxy reads the list
+again immediately before writing and stops if it changed. Another management
+client can still write between that final read and the PUT. Avoid simultaneous
+edits from different clients on these backends. The connection-specific lock
+serializes the panel and CLI commands on this machine for the same connection.
 
 Shape differences are translated at the module boundary, so validation and
 confirmation logic is shared:

@@ -4,6 +4,7 @@ Fakes model a v8 backend that refuses every /v0 request, so a missed call site
 fails loudly. The real-backend test at the end runs against OMAPROXY_TEST_BINARY.
 """
 import copy
+import fcntl
 import io
 import json
 import os
@@ -152,6 +153,31 @@ class BridgeRouteTests(unittest.TestCase):
             omaproxy.api("auth-files/status", "PATCH", {"name": "x"})
         self.assertEqual(urls[-1], ("http://127.0.0.1:18317/v0/management/auth-files/status", "PATCH"))
 
+    def test_unexpected_version_never_reaches_legacy_routes(self):
+        for value in (None, {}, "8", 9, 8.0):
+            with self.subTest(value=value), patch.object(omaproxy, "request", return_value=value) as request:
+                with self.assertRaises(ValueError):
+                    omaproxy.api("auth-files/status", "PATCH", {"name": "x"})
+                self.assertEqual(request.call_count, 1)
+                request.side_effect = [http_error(routing.V8_ROUTING, 404), value]
+                with self.assertRaises(ValueError):
+                    routing.read_settings(omaproxy.api)
+                self.assertEqual(request.call_count, 3)
+
+    def test_remote_legacy_add_holds_same_lock_as_panel_mutations(self):
+        cfg = {"mode": "remote", "base_url": "https://example.test", "management_key": "fixture"}
+        directory = omaproxy.state_dir(cfg)
+        directory.mkdir(parents=True)
+        with (directory / "management.lock").open("w") as contender:
+            def check_lock(*args, **kwargs):
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return {"message": "added"}
+            with patch.object(omaproxy, "settings", return_value=cfg), \
+                    patch.object(providers, "upsert_provider", side_effect=check_lock):
+                omaproxy.custom_provider({"name": "new", "key": "fake", "models": "m"})
+            fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
     def test_unmapped_relative_route_fails_instead_of_using_v0(self):
         urls, fake = self.serve()
         with fake, self.assertRaisesRegex(ValueError, "no v8 management route"):
@@ -241,6 +267,21 @@ class ClientKeyV8Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not confirmed"):
             client_keys.create_key(racing, self.path, self.salt, "editor", self.primary)
         self.assertEqual(len(backend.config["access"]["api-keys"]), 2)
+
+    def test_changed_lists_without_etags_are_not_overwritten(self):
+        backend = V8Backend(etags=False)
+        def changed(route, *args, **kwargs):
+            result = backend(route, *args, **kwargs)
+            if route == client_keys.V8_ROUTE:
+                backend.config["access"]["api-keys"].append("other")
+            elif route == providers.V8_ROUTE:
+                backend.config["api-keys"]["openai-compatibility"][1]["disabled"] = True
+            return result
+        with self.assertRaises(ValueError):
+            client_keys.create_key(changed, self.path, self.salt, "editor", self.primary)
+        with self.assertRaises(ValueError):
+            providers.remove_provider(changed, "first")
+        self.assertEqual(backend.writes(), [])
 
     def test_missing_key_list_is_empty_and_backends_without_etags_still_work(self):
         backend = V8Backend(etags=False)

@@ -148,6 +148,9 @@ class _Keys:
 
     def _replace(self, keys):
         # The v8 config API has no per-item operation: lists are replaced whole.
+        original = self.keys
+        if not self.tag and self.fetch() != original:
+            raise ValueError("Client keys changed. Refresh before retrying.")
         headers = {"If-Match": self.tag} if self.tag else None
         self.api(V8_ROUTE, "PUT", keys, headers=headers)
 
@@ -219,6 +222,8 @@ def create_key(api, path, salt, name, primary_key=None, v8=None):
     _write(path, records)
     try:
         backend.append(key)
+    except urllib.error.HTTPError as error:
+        error.close()
     except Exception:
         pass  # The response can fail after mutation; the readback decides success.
     keys = backend.fetch()
@@ -252,6 +257,8 @@ def revoke_key(api, path, salt, name, primary_key=None, v8=None):
             raise ValueError("This key is protected or ambiguous; no changes were made.")
         try:
             backend.remove(key)
+        except urllib.error.HTTPError as error:
+            error.close()
         except Exception:
             pass
         keys = backend.fetch()

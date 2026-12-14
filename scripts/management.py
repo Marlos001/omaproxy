@@ -21,7 +21,10 @@ def is_v8(api):
     handling instead of silently falling back to a retired API.
     """
     try:
-        return api(PROBE) == 8
+        version = api(PROBE)
+        if type(version) is not int or version != 8:
+            raise ValueError("Unexpected management API version. Check the backend version and base URL.")
+        return True
     except urllib.error.HTTPError as error:
         if error.code not in (404, 405):
             raise
