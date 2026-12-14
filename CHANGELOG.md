@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Use CLIProxyAPI's v8 management API for accounts, sign-in, quota checks, client keys, API providers, routing and backend validation before upstream retires `/v0/management` on 2027-01-01. Older backends keep the v0 routes. Every v8 route used already exists in the pinned v8.0.13. See [management API contracts](docs/management-api.md).
+- Guard v8 list writes for client keys and providers with `If-Match` when the backend offers ETags (v8.0.31+), and confirm every change with a fresh read.
+- Detect GitHub Copilot sign-in on CLIProxyAPI v8.1.0+ (`-copilot-login`, v8 provider `copilot`).
+- Declare the `showExtraLimits` and `quotaAlerts` settings in the manifest with defaults, labels and descriptions, add a widget description, and list the widget under AI.
+- Poll status every 60 seconds instead of 20 while the popup is closed; opening it still refreshes immediately. Honour reduced motion on Omarchy 4.5+.
+- Make the real-backend tests pass on CLIProxyAPI v7.2.154, v8.0.13 and v8.1.27.
+
 ## 0.1.4
 
 - Fix generated systemd WorkingDirectory syntax so fresh installations can start.
