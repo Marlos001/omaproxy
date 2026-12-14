@@ -375,7 +375,10 @@ Panel {
             else if (root.page === 1) root.perform(["custom-list"])
         }
     }
-    Timer { interval: root.opened ? 5000 : 20000; running: true; repeat: true; onTriggered: root.refresh() }
+    // Each status run starts Python and makes two API calls (over the network
+    // for remote connections). While closed, the poll only keeps the bar icon
+    // and quota-alert gating current; opening the popup refreshes immediately.
+    Timer { interval: root.opened ? 5000 : 60000; running: true; repeat: true; onTriggered: root.refresh() }
     Timer { interval: root.opened ? 60000 : 300000; running: (root.opened || root.quotaAlerts) && root.snapshot.running; repeat: true; onTriggered: root.refreshQuotas(false) }
     Timer { interval: 2000; running: root.signingIn && !root.remoteConnection; repeat: true; onTriggered: if (!authPoll.running && !root.busy) authPoll.running = true }
     Timer { interval: 10000; running: root.opened; repeat: true; onTriggered: root.now = Date.now() / 1000 }
@@ -599,7 +602,8 @@ Panel {
                                                     width: modelData.remaining_percent === null ? 0 : parent.width * Math.max(0, Math.min(100, modelData.remaining_percent)) / 100
                                                     color: Color.accent
                                                     opacity: card.modelData.stale || root.accountDisabled(card.modelData) ? 0.4 : 0.85
-                                                    Behavior on width { NumberAnimation { duration: 180 } }
+                                                    // Style.duration (Omarchy 4.5+) honours reduced motion; older shells keep 180 ms.
+                                                    Behavior on width { NumberAnimation { duration: typeof Style.duration === "function" ? Style.duration(180) : 180 } }
                                                 }
                                             }
                                             Label { width: parent.width; text: root.resetLabel(modelData.reset_at); wrapMode: Text.WordWrap; opacity: 0.5; font.pixelSize: Style.font.caption }
