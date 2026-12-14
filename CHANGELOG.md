@@ -8,6 +8,7 @@
 - Declare the `showExtraLimits` and `quotaAlerts` settings in the manifest with defaults, labels and descriptions, add a widget description, and list the widget under AI.
 - Poll status every 60 seconds instead of 20 while the popup is closed; opening it still refreshes immediately. Honour reduced motion on Omarchy 4.5+.
 - Make the real-backend tests pass on CLIProxyAPI v7.2.154, v8.0.13 and v8.1.27.
+- Fix theme colours on Qt 6.12. QtQuick's own `Color` helper shadowed Omarchy's `Color` singleton, so accents such as the "% left" figures, the limit meter, the bar icon's active colour and the provider-icon contrast check came out undefined. The widget and the preview harness now use `Commons.Color`, and the native smoke lane passes again.
 
 ## 0.1.4
 

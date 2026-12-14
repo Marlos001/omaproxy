@@ -19,6 +19,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
 import qs.Commons
+import qs.Commons as Commons
 
 ShellRoot {
     id: preview
@@ -43,9 +44,9 @@ ShellRoot {
         property string position: "top"
         property bool vertical: false
         property int barSize: Style.bar.sizeHorizontal
-        property color foreground: Color.foreground
-        property color barForeground: Color.foreground
-        property color urgent: Color.urgent
+        property color foreground: Commons.Color.foreground
+        property color barForeground: Commons.Color.foreground
+        property color urgent: Commons.Color.urgent
         property string fontFamily: Style.font.family
         property bool foregroundAnimationEnabled: true
         property var activePopout: null
@@ -69,8 +70,8 @@ ShellRoot {
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.namespace: "omaproxy-isolated-preview"
         WlrLayershell.layer: WlrLayer.Overlay
-        color: Color.background
-        Text { anchors.left: parent.left; anchors.leftMargin: 12; anchors.verticalCenter: parent.verticalCenter; text: "OmaProxy offline preview"; color: Color.foreground }
+        color: Commons.Color.background
+        Text { anchors.left: parent.left; anchors.leftMargin: 12; anchors.verticalCenter: parent.verticalCenter; text: "OmaProxy offline preview"; color: Commons.Color.foreground }
         BarWidget { id: widget; bar: host; anchors.horizontalCenter: parent.horizontalCenter; anchors.verticalCenter: parent.verticalCenter }
     }
     IpcHandler {

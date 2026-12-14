@@ -4,6 +4,8 @@ import QtQuick.Controls as Controls
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+// Qt 6.12's QtQuick ships its own Color helper, which shadows a bare `Color`; qualify the theme singleton.
+import qs.Commons as Commons
 import qs.Ui
 import "LimitModel.js" as Limits
 
@@ -13,7 +15,7 @@ Panel {
     ipcTarget: "soojy.omaproxy"
     manageIpc: false
     readonly property string helper: decodeURIComponent(Qt.resolvedUrl("scripts/omaproxy.py").toString().replace(/^file:\/\//, ""))
-    readonly property color foreground: bar ? bar.foreground : Color.foreground
+    readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
     property var snapshot: ({configured: false, running: false, accounts: [], models: [], providers: []})
     property var quotaData: ({accounts: []})
     property var auth: ({})
@@ -390,7 +392,7 @@ Panel {
         text: "󰚩"
         active: root.snapshot.running
         // A running proxy is healthy; WidgetButton defaults activeColor to urgent.
-        activeColor: Color.accent
+        activeColor: Commons.Color.accent
         tooltipText: "OmaProxy · " + (root.snapshot.running ? "Account limits" : root.remoteConnection ? "Remote server unavailable" : "Proxy stopped")
         onPressed: root.toggle()
     }
@@ -591,7 +593,7 @@ Panel {
                                                 Label {
                                                     id: amount
                                                     text: modelData.remaining_percent === null ? "Unknown" : Math.round(modelData.remaining_percent) + "% left"
-                                                    color: Color.accent; font.bold: true
+                                                    color: Commons.Color.accent; font.bold: true
                                                 }
                                             }
                                             Rectangle {
@@ -600,7 +602,7 @@ Panel {
                                                 Rectangle {
                                                     height: parent.height; radius: height / 2
                                                     width: modelData.remaining_percent === null ? 0 : parent.width * Math.max(0, Math.min(100, modelData.remaining_percent)) / 100
-                                                    color: Color.accent
+                                                    color: Commons.Color.accent
                                                     opacity: card.modelData.stale || root.accountDisabled(card.modelData) ? 0.4 : 0.85
                                                     // Style.duration (Omarchy 4.5+) honours reduced motion; older shells keep 180 ms.
                                                     Behavior on width { NumberAnimation { duration: typeof Style.duration === "function" ? Style.duration(180) : 180 } }
@@ -1003,7 +1005,7 @@ Panel {
                 id: feedback
                 width: parent.width; anchors.bottom: parent.bottom
                 text: root.notice || root.snapshot.error || (quotaPoll.running ? "Refreshing account limits…" : root.remoteConnection ? "REMOTE SERVER · " + (root.snapshot.running ? "CONNECTED" : "UNAVAILABLE") : "LOCAL PROXY · PRIVATE CREDENTIALS")
-                color: root.noticeError || root.snapshot.error ? Color.accent : root.foreground
+                color: root.noticeError || root.snapshot.error ? Commons.Color.accent : root.foreground
                 opacity: root.notice || root.snapshot.error ? 1 : 0.4
                 wrapMode: Text.WordWrap; maximumLineCount: 3; elide: Text.ElideRight
                 font.pixelSize: Style.font.caption
@@ -1050,7 +1052,7 @@ Panel {
             anchors.fill: parent
             color: "transparent"
             border.width: email.activeFocus ? 1 : 0
-            border.color: Color.accent
+            border.color: Commons.Color.accent
         }
         MouseArea {
             anchors.fill: parent
@@ -1064,7 +1066,7 @@ Panel {
         property string provider: ""
         readonly property bool builtin: provider === "codex" || provider === "claude"
         readonly property var icons: ({"gemini-cli": "gemini", "gemini": "gemini", "qwen": "qwen", "kimi": "kimi", "github-copilot": "githubcopilot", "antigravity": "antigravity", "xai": "grok", "zai": "zai"})
-        readonly property bool light: Color.popups.background.r * 0.2126 + Color.popups.background.g * 0.7152 + Color.popups.background.b * 0.0722 > 0.6
+        readonly property bool light: Commons.Color.popups.background.r * 0.2126 + Commons.Color.popups.background.g * 0.7152 + Commons.Color.popups.background.b * 0.0722 > 0.6
         width: Style.space(26)
         height: width
         Image {
