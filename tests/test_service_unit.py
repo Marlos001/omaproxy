@@ -71,6 +71,15 @@ class ServiceUnitTests(unittest.TestCase):
             run.assert_not_called()
         self.assertEqual(self.unit.read_text(), '[Service]\nWorkingDirectory=/custom/path\n')
 
+    def test_symlinked_unit_is_not_replaced(self):
+        source = self.config.parent / 'managed.service'
+        source.write_text('[Service]\nExecStart=/usr/bin/true\n')
+        self.unit.symlink_to(source)
+        with patch.object(bridge, 'run') as run:
+            self.assertFalse(bridge.repair_service())
+        run.assert_not_called()
+        self.assertTrue(self.unit.is_symlink())
+
     @unittest.skipUnless(shutil.which('systemd-analyze'), 'systemd-analyze unavailable')
     def test_fresh_setup_unit_passes_real_systemd_parser(self):
         with patch.object(bridge, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')):

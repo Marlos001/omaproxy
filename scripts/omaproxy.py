@@ -551,7 +551,8 @@ def repair_service():
     require_local()
     unit_dir = CONFIG.parent / "systemd/user"
     path = unit_dir / UNIT
-    if not path.exists():
+    # Writing replaces a symlink with a regular file; leave linked units to their owner.
+    if not path.exists() or path.is_symlink():
         return False
     with (unit_dir / ".omaproxy-unit.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
