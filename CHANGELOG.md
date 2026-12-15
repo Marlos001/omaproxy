@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Wait up to 15 seconds for DNS before starting the backend, so a proxy started at login before the network is up still downloads its model list. Otherwise it rejected newer models such as `gpt-6.3-astra` with `unknown provider` for up to 3 hours. `repair`, Start, Restart and enabling launch at login add the wait to existing units.
 - Use CLIProxyAPI's v8 management API for accounts, sign-in, quota checks, client keys, API providers, routing and backend validation before upstream retires `/v0/management` on 2027-01-01. Older backends keep the v0 routes. Every v8 route used already exists in the pinned v8.0.13. See [management API contracts](docs/management-api.md).
 - Guard v8 list writes for client keys and providers with `If-Match` when the backend offers ETags (v8.0.31+), and confirm every change with a fresh read.
 - Detect GitHub Copilot sign-in on CLIProxyAPI v8.1.0+ (`-copilot-login`, v8 provider `copilot`).
