@@ -534,33 +534,52 @@ def unit_working_directory(path):
     return value.replace("%", "%%")
 
 
+# The backend downloads its model catalog once at startup and then every 3 hours.
+# Started before the network is up, it keeps an outdated built-in list until the next
+# refresh. Wait briefly for DNS; "-" ignores a timeout so the proxy still starts offline.
+# 15 seconds stays below run()'s 20-second limit for systemctl start.
+NETWORK_WAIT = ("ExecStartPre=-/usr/bin/timeout 15 /bin/sh -c "
+                "'until getent hosts raw.githubusercontent.com >/dev/null; do sleep 1; done'")
+
+
 def repair_service():
-    """Migrate only the known quoted WorkingDirectory emitted by <= 0.1.3."""
+    """Migrate units from older versions.
+
+    Fix the quoted WorkingDirectory emitted by <= 0.1.3, and add NETWORK_WAIT
+    before ExecStart when the unit lacks it.
+    """
     require_local()
     unit_dir = CONFIG.parent / "systemd/user"
     path = unit_dir / UNIT
-    if not path.exists():
+    # Writing replaces a symlink with a regular file; leave linked units to their owner.
+    if not path.exists() or path.is_symlink():
         return False
     with (unit_dir / ".omaproxy-unit.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         original = path.read_text()
         broken = "WorkingDirectory=" + unit_quote(CONFIG)
         fixed = "WorkingDirectory=" + unit_working_directory(CONFIG)
+        has_wait = NETWORK_WAIT in original.splitlines()
         section = ""
         lines = []
-        changed = False
+        changed = []
         for line in original.splitlines(keepends=True):
             if line.strip().startswith("["):
                 section = line.strip()
             if section == "[Service]" and line.rstrip("\r\n") == broken:
                 line = fixed + ("\n" if line.endswith("\n") else "")
-                changed = True
+                changed.append("working-directory-fix")
+            elif section == "[Service]" and not has_wait and line.startswith("ExecStart="):
+                lines.append(NETWORK_WAIT + "\n")
+                has_wait = True
+                changed.append("network-wait")
             lines.append(line)
         if not changed:
             return False
-        backup = unit_dir / (UNIT + ".before-working-directory-fix")
-        if not backup.exists():
-            private_write(backup, original)
+        for name in changed:
+            backup = unit_dir / f"{UNIT}.before-{name}"
+            if not backup.exists():
+                private_write(backup, original)
         private_write(path, "".join(lines))
         try:
             run(["systemctl", "--user", "daemon-reload"])
@@ -609,7 +628,7 @@ def setup(binary=None, port=8317):
     unit_dir.mkdir(parents=True, exist_ok=True)
     unit = "\n".join([
         "[Unit]", "Description=OmaProxy local AI proxy", "After=network-online.target", "",
-        "[Service]", "Type=simple",
+        "[Service]", "Type=simple", NETWORK_WAIT,
         f"ExecStart={unit_quote(binary)} --config {unit_quote(CONFIG / 'config.yaml')}",
         f"WorkingDirectory={working_directory}",
         "Restart=on-failure", "RestartSec=3", "UMask=0077", "NoNewPrivileges=true", "",

@@ -40,8 +40,19 @@ class ServiceUnitTests(unittest.TestCase):
             self.assertTrue(bridge.repair_service())
             self.assertFalse(bridge.repair_service())
         run.assert_called_once_with(['systemctl', '--user', 'daemon-reload'])
-        self.assertEqual(self.unit.read_text(), old.replace(bridge.unit_quote(self.config), bridge.unit_working_directory(self.config)))
+        self.assertEqual(self.unit.read_text(), old.replace(bridge.unit_quote(self.config), bridge.unit_working_directory(self.config))
+                         .replace('ExecStart=', bridge.NETWORK_WAIT + '\nExecStart='))
         self.assertEqual(self.unit.with_name(bridge.UNIT + '.before-working-directory-fix').read_text(), old)
+
+    def test_repair_adds_network_wait_to_current_unit_once(self):
+        old = '[Service]\nExecStart=/usr/bin/true\nWorkingDirectory=/custom/path\n'
+        self.unit.write_text(old)
+        with patch.object(bridge, 'run') as run:
+            self.assertTrue(bridge.repair_service())
+            self.assertFalse(bridge.repair_service())
+        run.assert_called_once_with(['systemctl', '--user', 'daemon-reload'])
+        self.assertEqual(self.unit.read_text(), old.replace('ExecStart=', bridge.NETWORK_WAIT + '\nExecStart='))
+        self.assertEqual(self.unit.with_name(bridge.UNIT + '.before-network-wait').read_text(), old)
 
     def test_reload_failure_rolls_back_for_retry(self):
         old = self.old_unit()
@@ -60,12 +71,22 @@ class ServiceUnitTests(unittest.TestCase):
             run.assert_not_called()
         self.assertEqual(self.unit.read_text(), '[Service]\nWorkingDirectory=/custom/path\n')
 
+    def test_symlinked_unit_is_not_replaced(self):
+        source = self.config.parent / 'managed.service'
+        source.write_text('[Service]\nExecStart=/usr/bin/true\n')
+        self.unit.symlink_to(source)
+        with patch.object(bridge, 'run') as run:
+            self.assertFalse(bridge.repair_service())
+        run.assert_not_called()
+        self.assertTrue(self.unit.is_symlink())
+
     @unittest.skipUnless(shutil.which('systemd-analyze'), 'systemd-analyze unavailable')
     def test_fresh_setup_unit_passes_real_systemd_parser(self):
         with patch.object(bridge, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')):
             bridge.setup('/usr/bin/true')
         expected = 'WorkingDirectory=' + bridge.unit_working_directory(self.config)
         self.assertIn(expected + '\n', self.unit.read_text())
+        self.assertIn(bridge.NETWORK_WAIT + '\nExecStart=', self.unit.read_text())
         result = subprocess.run(['systemd-analyze', '--user', 'verify', str(self.unit)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
